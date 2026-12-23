@@ -2282,7 +2282,14 @@
         button.classList.toggle("is-on", key === next);
         button.setAttribute("aria-pressed", String(key === next));
       });
-      if (!modeRoots[next]) {
+      if (next === "wrong") {
+        if (!modeRoots.wrong) {
+          const root = el("div", "qz-wrong-root");
+          modeRoots.wrong = root;
+          stage.appendChild(root);
+        }
+        renderWrongRetest(modeRoots.wrong);
+      } else if (!modeRoots[next]) {
         const root = el("div", "qz-" + next + "-root");
         modeRoots[next] = root;
         stage.appendChild(root);
@@ -2427,6 +2434,10 @@
             list.appendChild(item);
           });
           wrongSec.appendChild(list);
+          const retestBtn = el("button", "cta-button qz-wrong-retest", ui.retestBtn.replace("{n}", String(wrongList.length)));
+          retestBtn.type = "button";
+          retestBtn.addEventListener("click", () => setMode("wrong"));
+          wrongSec.appendChild(retestBtn);
         }
         sec.appendChild(wrongSec);
         const retake = el("button", "cta-button qz-retake", ui.retakeLabel);
@@ -2816,14 +2827,164 @@
       });
     }
 
+    function renderWrongRetest(root) {
+      root.replaceChildren();
+      const rawWrong = loadProgress().quizWrong;
+      const wrongIdSet = new Set(Array.isArray(rawWrong) ? rawWrong.filter((id) => typeof id === "string") : []);
+      const questions = data.quiz.filter((q) => wrongIdSet.has(q.id));
+
+      if (!questions.length) {
+        const empty = el("section", "qz-retest-empty");
+        empty.appendChild(el("h2", "section-title", ui.retestEmptyTitle));
+        empty.appendChild(el("p", "", ui.retestEmptyNote));
+        const actions = el("div", "qz-retest-actions");
+        const toFormal = el("button", "cta-button", ui.retestBackFormal);
+        toFormal.type = "button";
+        toFormal.addEventListener("click", () => setMode("formal"));
+        const toProfile = el("a", "cta-button cta-gold", ui.retestBackProfile);
+        toProfile.href = "profile.html";
+        actions.append(toFormal, toProfile);
+        empty.appendChild(actions);
+        root.appendChild(empty);
+        return;
+      }
+
+      const head = el("div", "qz-retest-head");
+      head.appendChild(el("h2", "section-title", ui.retestTitle));
+      head.appendChild(el("p", "qz-practice-hint", ui.retestHint));
+      root.appendChild(head);
+
+      const strip = el("div", "dc-progress");
+      const label = el("p", "dc-progress-label");
+      label.appendChild(el("span", "dc-progress-text", ui.progressLabel));
+      const count = el("span", "dc-count");
+      label.appendChild(count);
+      const bar = el("div", "dc-bar");
+      const fill = el("span", "dc-bar-fill");
+      bar.appendChild(fill);
+      strip.append(label, bar);
+      root.appendChild(strip);
+
+      const list = el("div", "qz-list");
+      const nodes = new Map();
+      const picks = new Array(questions.length).fill(null);
+      let submitted = false;
+
+      const submitBtn = el("button", "cta-button qz-submit qz-retest-submit", ui.retestSubmit);
+      submitBtn.type = "button";
+      const submitHint = el("p", "qz-submit-hint");
+      const submitBar = el("div", "qz-submit-bar");
+      submitBar.append(submitBtn, submitHint);
+
+      const resultBox = el("div", "qz-result");
+      resultBox.hidden = true;
+
+      function refresh() {
+        const answered = picks.filter((x) => x != null).length;
+        count.textContent = answered + " / " + questions.length;
+        fill.style.width = (answered / questions.length) * 100 + "%";
+        submitBtn.disabled = submitted || answered < questions.length;
+        submitBar.hidden = submitted;
+        submitHint.textContent = answered >= questions.length ? ui.retestReady : "";
+      }
+
+      questions.forEach((q, qi) => {
+        const card = el("article", "qz-item");
+        card.appendChild(el("p", "qz-num", "Q" + String(qi + 1).padStart(2, "0")));
+        card.appendChild(el("h3", "qz-stem", q.stem));
+        const opts = el("div", "qz-options");
+        q.options.forEach((opt, i) => {
+          const btn = el("button", "qz-choice");
+          btn.type = "button";
+          btn.dataset.i = String(i);
+          btn.appendChild(el("span", "qz-letter", "ABCD"[i]));
+          btn.appendChild(el("span", "qz-opt-text", opt));
+          const badge = el("span", "qz-badge");
+          badge.hidden = true;
+          btn.appendChild(badge);
+          btn.addEventListener("click", () => {
+            if (submitted) return;
+            picks[qi] = i;
+            applyQuestion(q, card, i, false);
+            refresh();
+          });
+          opts.appendChild(btn);
+        });
+        card.appendChild(opts);
+        const explain = el("div", "qz-explain");
+        explain.hidden = true;
+        explain.appendChild(el("p", "qz-answer-line"));
+        explain.appendChild(el("p", "qz-explain-p"));
+        appendReview(explain, q);
+        card.appendChild(explain);
+        nodes.set(q.id, card);
+        list.appendChild(card);
+      });
+
+      submitBtn.addEventListener("click", () => {
+        if (submitted || picks.some((x) => x == null)) return;
+        submitted = true;
+        const clearedIds = [];
+        const stillWrongIds = [];
+        questions.forEach((q, qi) => {
+          applyQuestion(q, nodes.get(q.id), picks[qi], true);
+          if (picks[qi] === q.answer) clearedIds.push(q.id);
+          else stillWrongIds.push(q.id);
+        });
+        const clearedSet = new Set(clearedIds);
+        const validIds = new Set(data.quiz.map((q) => q.id));
+        let nextWrong = [];
+        updateProgress((p) => {
+          const cur = Array.isArray(p.quizWrong) ? p.quizWrong : [];
+          nextWrong = [...new Set(cur.filter((id) => typeof id === "string" && validIds.has(id) && !clearedSet.has(id)))];
+          p.quizWrong = nextWrong;
+        });
+
+        resultBox.replaceChildren();
+        resultBox.hidden = false;
+        resultBox.appendChild(el("h2", "section-title", ui.retestResultTitle));
+        resultBox.appendChild(
+          el("p", "qz-retest-summary", ui.retestSummary
+            .replace("{cleared}", String(clearedIds.length))
+            .replace("{remaining}", String(nextWrong.length)))
+        );
+        const actions = el("div", "qz-retest-actions");
+        if (nextWrong.length > 0) {
+          const again = el("button", "cta-button qz-retest-again", ui.retestAgain);
+          again.type = "button";
+          again.addEventListener("click", () => renderWrongRetest(root));
+          actions.appendChild(again);
+        } else {
+          resultBox.appendChild(el("p", "qz-wrong-empty", ui.retestAllDone));
+        }
+        const toProfile = el("a", "cta-button cta-gold", ui.retestBackProfile);
+        toProfile.href = "profile.html";
+        actions.appendChild(toProfile);
+        resultBox.appendChild(actions);
+        refresh();
+        resultBox.scrollIntoView({
+          behavior: reducedMotion.matches ? "auto" : "smooth",
+          block: "nearest",
+        });
+      });
+
+      root.append(list, submitBar, resultBox);
+      refresh();
+    }
+
     window.addEventListener("storage", (e) => {
       if (e.key !== PROGRESS_KEY) return;
       if (formalRefresh) formalRefresh();
     });
 
     const quizParams = new URLSearchParams(location.search);
-    setMode(quizParams.get("topic") === "yitiaobian" ? "topic" : "formal");
-    const wantedQuestion = data.quiz.find(q => q.id === quizParams.get("question"));
+    const initMode = quizParams.get("mode") === "wrong"
+      ? "wrong"
+      : quizParams.get("topic") === "yitiaobian"
+        ? "topic"
+        : "formal";
+    setMode(initMode);
+    const wantedQuestion = initMode === "formal" ? data.quiz.find(q => q.id === quizParams.get("question")) : null;
     if (wantedQuestion) requestAnimationFrame(() => document.getElementById(wantedQuestion.id)?.scrollIntoView({ block: "start" }));
   }
 
@@ -3032,8 +3193,10 @@
       }
       box.appendChild(qzSec);
 
-      const wrongIds = Array.isArray(p.quizWrong) ? p.quizWrong : [];
-      const wrongQs = data.quiz.filter((q) => wrongIds.includes(q.id));
+      const hasWrongArray = Array.isArray(p.quizWrong);
+      const wrongIds = hasWrongArray ? p.quizWrong : [];
+      const wrongIdSet = new Set(wrongIds.filter((id) => typeof id === "string"));
+      const wrongQs = data.quiz.filter((q) => wrongIdSet.has(q.id));
       if (wrongQs.length) {
         const wrongSec = el("section", "pf-section pf-wrong");
         wrongSec.appendChild(el("h2", "section-title", ui.wrongTitle));
@@ -3052,6 +3215,11 @@
           wrongList.appendChild(row);
         });
         wrongSec.appendChild(wrongList);
+        const wrongActions = el("div", "pf-wrong-actions");
+        const retestLink = el("a", "cta-button pf-wrong-retest", ui.wrongRetestBtn.replace("{n}", String(wrongQs.length)));
+        retestLink.href = "quiz.html?mode=wrong";
+        wrongActions.appendChild(retestLink);
+        wrongSec.appendChild(wrongActions);
         box.appendChild(wrongSec);
       }
 
@@ -3085,7 +3253,8 @@
           recSec.appendChild(deeper);
         } else {
           const picks = Array.isArray(quiz.picks) ? quiz.picks : [];
-          const wrong = data.quiz.filter((q, i) => Number.isInteger(picks[i]) && picks[i] >= 0 && picks[i] < q.options.length && picks[i] !== q.answer);
+          const pickedWrong = data.quiz.filter((q, i) => Number.isInteger(picks[i]) && picks[i] >= 0 && picks[i] < q.options.length && picks[i] !== q.answer);
+          const wrong = hasWrongArray ? pickedWrong.filter((q) => wrongIdSet.has(q.id)) : pickedWrong;
           if (wrong.length) {
             const list = el("ul", "pf-review-list");
             wrong.forEach((q) => {
@@ -3097,6 +3266,11 @@
               list.appendChild(item);
             });
             recSec.appendChild(list);
+          } else if (hasWrongArray && pickedWrong.length > 0) {
+            recSec.appendChild(el("p", "pf-rec-p", ui.wrongClearedNote));
+            const deeper = el("a", "cta-button cta-gold", "继续专题 · 理解条件与成本");
+            deeper.href = "quiz.html?topic=yitiaobian";
+            recSec.appendChild(deeper);
           } else {
             recSec.appendChild(el("p", "content-note", ui.legacyNote));
             const review = el("a", "topic-next", "从一条鞭法专题继续");
@@ -3294,6 +3468,9 @@
     const status = el("p", "qz-practice-hint ct-status");
     status.setAttribute("role", "status");
     conv.appendChild(status);
+    const sourceRef = el("div", "ct-source-ref");
+    sourceRef.hidden = true;
+    conv.appendChild(sourceRef);
     const chips = el("div", "ct-chips");
     conv.appendChild(chips);
 
@@ -3448,7 +3625,29 @@
       conv.setAttribute("aria-busy", String(s.pending));
     }
 
-    function select(id) {
+    let activeSourceRef = null;
+    let userTouchedFigure = false;
+
+    function clearSourceRef() {
+      if (!activeSourceRef) return;
+      const ref = activeSourceRef;
+      const prevSession = sessions[ref.figure];
+      if (prevSession && prevSession.draft === ref.prefill) {
+        prevSession.draft = "";
+      }
+      if (current === ref.figure && text.value === ref.prefill) {
+        text.value = "";
+      }
+      activeSourceRef = null;
+      sourceRef.hidden = true;
+      sourceRef.replaceChildren();
+    }
+
+    function select(id, keepRef) {
+      if (!keepRef && id !== current) {
+        userTouchedFigure = true;
+        clearSourceRef();
+      }
       session().draft = text.value;
       current = id;
       text.value = session().draft || "";
@@ -3590,6 +3789,8 @@
     sendBtn.addEventListener("click", () => send(text.value));
     forgetBtn.addEventListener("click", () => {
       if (!window.confirm(ui.forgetConfirm)) return;
+      userTouchedFigure = true;
+      clearSourceRef();
       delete chatMem[current];
       saveChatMem(chatMem);
       const s = sessions[current];
@@ -3619,14 +3820,67 @@
       picker.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });
     });
     restartBtn.addEventListener("click", () => {
+      userTouchedFigure = true;
+      clearSourceRef();
       session().controller?.abort();
       delete sessions[current];
       text.value = "";
-      select(current);
+      select(current, true);
       text.focus();
     });
 
-    select(current);
+    async function loadSourceRef() {
+      const wantedSource = new URLSearchParams(window.location.search).get("source");
+      if (!wantedSource || !/^[a-z]+\/c[1-9]\d*$/.test(wantedSource)) return;
+      try {
+        const response = await fetch("materials.json");
+        if (!response.ok) return;
+        const payload = await response.json();
+        if (!payload || !Array.isArray(payload.sources)) return;
+        const material = payload.sources.find(
+          (s) => s && s.id === wantedSource &&
+            typeof s.title === "string" && s.title.trim().length > 0 &&
+            typeof s.source === "string" &&
+            figures.some((f) => f.id === s.figure)
+        );
+        if (!material || userTouchedFigure) return;
+        if (current !== material.figure) select(material.figure, true);
+
+        const main = el("div", "ct-source-ref-main");
+        main.appendChild(el("span", "ct-source-ref-label", ui.sourceRefLabel));
+        main.appendChild(el("span", "ct-source-ref-title", material.title));
+        if (material.source.trim()) {
+          main.appendChild(el("span", "ct-source-ref-source", material.source));
+        }
+        const meta = el("div", "ct-source-ref-meta");
+        meta.appendChild(el("span", "ct-source-ref-notice", ui.sourceRefNotice));
+        const back = el("a", "ct-source-ref-link", ui.sourceRefBack);
+        back.href = "search.html?source=" + encodeURIComponent(material.id);
+        back.target = "_blank";
+        back.rel = "noopener";
+        meta.appendChild(back);
+        sourceRef.replaceChildren(main, meta);
+        sourceRef.hidden = false;
+
+        const prefill = ui.sourceRefPromptTpl.replace("{title}", material.title);
+        activeSourceRef = {
+          id: material.id,
+          figure: material.figure,
+          title: material.title,
+          source: material.source,
+          prefill,
+        };
+        if (!session().pending && !text.value.trim()) {
+          text.value = prefill;
+          session().draft = prefill;
+        }
+      } catch {
+        /* 加载或校验失败时静默降级为普通对话页 */
+      }
+    }
+
+    select(current, true);
+    loadSourceRef();
   }
 
   /* ---------- 帝王首辅关系全图 ---------- */
@@ -3906,11 +4160,15 @@
     let searchIndex = baseIndex;
     let loading = false;
 
-    function appendChatLink(parent, figureId) {
+    function appendChatLink(parent, figureId, sourceId) {
       const figure = data.chatFigures.find((f) => f.id === figureId);
       if (!figure) return;
       const chat = el("a", "sr-chat-link", "向" + figure.name + "提问 · AI 人物对话（非史料）");
-      chat.href = "chat.html?figure=" + encodeURIComponent(figure.id);
+      let href = "chat.html?figure=" + encodeURIComponent(figure.id);
+      if (typeof sourceId === "string" && /^[a-z]+\/c[1-9]\d*$/.test(sourceId)) {
+        href += "&source=" + encodeURIComponent(sourceId);
+      }
+      chat.href = href;
       parent.appendChild(chat);
     }
 
@@ -3937,7 +4195,7 @@
         external.rel = "noopener noreferrer";
         detail.appendChild(external);
       }
-      appendChatLink(detail, material.figure);
+      appendChatLink(detail, material.figure, material.id);
       if (material.id === "zhangjuzheng/c4") detail.appendChild(buildTopicPath("search.html?source=zhangjuzheng%2Fc4"));
     }
 
@@ -4097,7 +4355,7 @@
               ? e.source + " · " + e.lord
               : e.source;
         card.appendChild(el("p", "sr-source", src));
-        if (e.kind === "source") appendChatLink(card, e.figure);
+        if (e.kind === "source") appendChatLink(card, e.figure, e.id);
         results.appendChild(card);
       });
     }

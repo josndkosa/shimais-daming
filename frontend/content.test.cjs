@@ -644,8 +644,17 @@ test('research record does not claim success when localStorage write fails', () 
 
 test('territory addition leaves all existing site data and the 107 search entries unchanged', () => {
   const { territory, researchThreads, researchUI, ...existing } = data;
-  const { sync, ...existingProfileUI } = existing.profileUI;
+  const { sync, wrongRetestBtn, wrongClearedNote, ...existingProfileUI } = existing.profileUI;
+  const { sourceRefLabel, sourceRefNotice, sourceRefBack, sourceRefPromptTpl, ...existingChatUI } = existing.chatUI;
+  const {
+    retestBtn, retestTitle, retestHint, retestSubmit, retestReady,
+    retestResultTitle, retestSummary, retestAgain, retestAllDone,
+    retestEmptyTitle, retestEmptyNote, retestBackFormal, retestBackProfile,
+    ...existingQuizUI
+  } = existing.quizUI;
   existing.profileUI = existingProfileUI;
+  existing.chatUI = existingChatUI;
+  existing.quizUI = existingQuizUI;
   assert.equal(createHash('sha256').update(JSON.stringify(existing)).digest('hex'), 'ffcf4ef985fe51175b035bc24ef8467812392509cacf229591ddb50f52fecc59');
   assert.equal(createHash('sha256').update(JSON.stringify(context.index.slice(0, 99))).digest('hex'), 'e04a192923861f187ae95708feda6ee369a39d579018df6c43c941ff2c79311c');
   assert.equal(createHash('sha256').update(JSON.stringify(context.index)).digest('hex'), '6ea9a537b23c5c3207f8959aad15d00181d6ee827f524cfdb25ade9dcc047db5');
@@ -1843,4 +1852,50 @@ test('sync code sanitizes unknown keys, invalid decision/research/lastRead value
   assert.equal(m[fig].lastTopics[0], '二');
   assert.equal(m[fig].lastTopics[1], '三');
   assert.equal(Array.from(m[fig].lastTopics[2]).length, 40);
+});
+
+test('chatUI carries source-ref copy keys and template placeholder in data.js', () => {
+  for (const key of ['sourceRefLabel', 'sourceRefNotice', 'sourceRefBack', 'sourceRefPromptTpl']) {
+    assert.ok(typeof data.chatUI[key] === 'string' && data.chatUI[key].trim().length > 0, 'missing chatUI.' + key);
+  }
+  assert.ok(data.chatUI.sourceRefPromptTpl.includes('{title}'), 'sourceRefPromptTpl must include {title}');
+});
+
+test('appendChatLink emits figure and encoded source only for valid canonical source IDs', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const helperSlice = source.slice(source.indexOf('    function appendChatLink('), source.indexOf('    function showMaterial('));
+  const ctx = vm.createContext({
+    data,
+    encodeURIComponent,
+    el: (tag, cls, text) => new Node(tag, cls, text),
+  });
+  vm.runInContext(helperSlice + '\nthis.appendChatLink = appendChatLink;', ctx);
+  const parent = new Node('div');
+  ctx.appendChatLink(parent, 'zhangjuzheng', 'zhangjuzheng/c4');
+  assert.equal(parent.children.length, 1);
+  assert.equal(parent.children[0].href, 'chat.html?figure=zhangjuzheng&source=zhangjuzheng%2Fc4');
+
+  const badParent = new Node('div');
+  ctx.appendChatLink(badParent, 'zhangjuzheng', '../evil<script>');
+  assert.equal(badParent.children[0].href, 'chat.html?figure=zhangjuzheng');
+
+  const searchCode = source.slice(source.indexOf('  function renderSearch()'), source.indexOf('  /* ---------- 白话明史'));
+  assert.ok(searchCode.includes('appendChatLink(detail, material.figure, material.id)'), 'showMaterial must pass material.id');
+  assert.ok(searchCode.includes('appendChatLink(card, e.figure, e.id)'), 'search card must pass e.id');
+});
+
+test('profileUI and quizUI carry complete wrong-retest copy keys in data.js', () => {
+  for (const key of ['wrongRetestBtn', 'wrongClearedNote']) {
+    assert.ok(typeof data.profileUI[key] === 'string' && data.profileUI[key].trim().length > 0, 'missing profileUI.' + key);
+  }
+  assert.ok(data.profileUI.wrongRetestBtn.includes('{n}'), 'profileUI.wrongRetestBtn must include {n}');
+  for (const key of [
+    'retestBtn', 'retestTitle', 'retestHint', 'retestSubmit', 'retestReady',
+    'retestResultTitle', 'retestSummary', 'retestAgain', 'retestAllDone',
+    'retestEmptyTitle', 'retestEmptyNote', 'retestBackFormal', 'retestBackProfile',
+  ]) {
+    assert.ok(typeof data.quizUI[key] === 'string' && data.quizUI[key].trim().length > 0, 'missing quizUI.' + key);
+  }
+  assert.ok(data.quizUI.retestBtn.includes('{n}'), 'quizUI.retestBtn must include {n}');
+  assert.ok(data.quizUI.retestSummary.includes('{cleared}') && data.quizUI.retestSummary.includes('{remaining}'), 'quizUI.retestSummary placeholders missing');
 });

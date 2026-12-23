@@ -808,6 +808,232 @@ await test('研读同步码：只读存储写入失败时显示安全提示不�
   } finally { t.close(); }
 });
 
+await test('史料追问联动：search 卡片与详情页均生成 figure+source 链接', async () => {
+  const t = await setup('search');
+  try {
+    const material = { id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并折银', source: '测试出处', kind: '现代转述', locator: '', edition: '', verification: '' };
+    t.requests[0].resolve({ sources: [material] });
+    await tick();
+    const input = t.d.querySelector('.sr-input');
+    input.value = '一条鞭法';
+    t.d.querySelector('.sr-form').dispatchEvent(new t.w.Event('submit', { bubbles: true, cancelable: true }));
+    await tick();
+    const cardLink = t.d.querySelector('.sr-card .sr-chat-link');
+    assert(cardLink && cardLink.getAttribute('href') === 'chat.html?figure=zhangjuzheng&source=zhangjuzheng%2Fc4', '检索卡片链接缺少 source 参数');
+  } finally { t.close(); }
+
+  const d = await setup('search', { search: '?source=zhangjuzheng%2Fc4' });
+  try {
+    const material = { id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并折银', source: '测试出处', kind: '现代转述', locator: '', edition: '', verification: '' };
+    d.requests[0].resolve({ sources: [material] });
+    await tick();
+    const detailLink = d.d.querySelector('.sr-material-detail .sr-chat-link');
+    assert(detailLink && detailLink.getAttribute('href') === 'chat.html?figure=zhangjuzheng&source=zhangjuzheng%2Fc4', '详情区链接缺少 source 参数');
+  } finally { d.close(); }
+});
+
+await test('史料追问联动：chat 校验 source 后显示引用条、纠偏人物、预填且不自动发送', async () => {
+  const t = await setup('chat', { search: '?figure=zhudi&source=zhangjuzheng%2Fc4&prompt=INJECTED_EVIL' });
+  try {
+    const matReq = t.requests.find(r => String(r.url).includes('materials.json'));
+    assert(matReq, 'chat 携带 source 参数时应请求 materials.json');
+    matReq.resolve({
+      sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并折银', source: '《明史·食货志》' }],
+    });
+    await tick();
+    const ref = t.d.querySelector('.ct-source-ref');
+    assert(ref && !ref.hidden, '引用条未显示');
+    assert(ref.textContent.includes('一条鞭法') && ref.textContent.includes('《明史·食货志》'), '引用条缺少标题或出处');
+    assert(ref.textContent.includes('非史料'), '引用条未明确区分 AI 对话与史料');
+    assert(ref.querySelector('a')?.getAttribute('href') === 'search.html?source=zhangjuzheng%2Fc4', '返回原文链接错误');
+    assert(!ref.textContent.includes('INJECTED_EVIL'), 'URL prompt 注入了 DOM');
+    assert(!t.d.querySelector('.ct-text').value.includes('INJECTED_EVIL'), 'URL prompt 注入了输入框');
+    assert(t.d.querySelector('.ct-text').value === '关于「一条鞭法」，你当年是怎么看的？', '输入框未按模板预填');
+    assert(t.d.querySelectorAll('.ct-flow .ct-msg').length === 0, '不得自动发送消息');
+    assert(t.d.querySelectorAll('.ct-picker button')[4].classList.contains('is-current'), '未以已验证的 material.figure 纠偏人物');
+  } finally { t.close(); }
+});
+
+await test('史料追问联动：非法 source、请求失败与离线模式均静默降级且不误记线索', async () => {
+  const bad = await setup('chat', { search: '?source=../../bad<script>&prompt=EVIL' });
+  try {
+    assert(!bad.requests.some(r => String(r.url).includes('materials.json')), '非法格式 source 不应触发请求');
+    assert(!bad.d.querySelector('.ct-source-ref') || bad.d.querySelector('.ct-source-ref').hidden, '非法 source 显示了引用条');
+    assert(bad.d.querySelector('.ct-text').value === '', '非法 source 或 prompt 污染了输入框');
+  } finally { bad.close(); }
+
+  const fail = await setup('chat', { search: '?source=zhangjuzheng%2Fc4' });
+  try {
+    const matReq = fail.requests.find(r => String(r.url).includes('materials.json'));
+    matReq.fail({ error: 'unavailable' }, 503);
+    await tick();
+    assert(!fail.d.querySelector('.ct-source-ref') || fail.d.querySelector('.ct-source-ref').hidden, '加载失败应静默隐藏引用条');
+    assert(fail.d.querySelector('.ct-text').value === '', '加载失败不得预填');
+    assert(!fail.d.querySelector('.ct-send').disabled, '加载失败不得阻断正常对话');
+  } finally { fail.close(); }
+
+  const off = await setup('chat', { offline: true, search: '?figure=chongzhen&source=chongzhen%2Fc1' });
+  try {
+    const matReq = off.requests.find(r => String(r.url).includes('materials.json'));
+    matReq.resolve({
+      sources: [{ id: 'chongzhen/c1', figure: 'chongzhen', title: '加派三饷', text: '辽饷剿饷练饷', source: '测试出处' }],
+    });
+    await tick();
+    assert(off.d.querySelector('.ct-source-ref') && !off.d.querySelector('.ct-source-ref').hidden, '离线模式应展示引用条');
+    assert(off.d.querySelector('.ct-text').value.includes('加派三饷'), '离线模式应预填');
+    off.d.querySelector('.ct-send').click();
+    await tick();
+    const prog = JSON.parse(off.store.get('shimais-daming:progress:v1') || '{}');
+    assert(!prog.research, '离线模式发送不得误记崇祯研读线索');
+  } finally { off.close(); }
+});
+
+await test('史料追问联动：切换人物、重开与忘记后清理引用条且不污染草稿', async () => {
+  const t = await setup('chat', { search: '?figure=zhangjuzheng&source=zhangjuzheng%2Fc4' });
+  try {
+    t.w.confirm = () => true;
+    t.requests.find(r => String(r.url).includes('materials.json')).resolve({
+      sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并折银', source: '测试出处' }],
+    });
+    await tick();
+    assert(!t.d.querySelector('.ct-source-ref').hidden, '初始应显示引用条');
+    // 切换人物：清理引用条且不污染目标人物草稿，也不保留未修改的预填
+    t.d.querySelectorAll('.ct-picker button')[0].click();
+    await tick();
+    assert(t.d.querySelector('.ct-source-ref').hidden, '切换人物后未隐藏引用条');
+    assert(t.d.querySelector('.ct-text').value === '', '切换人物后目标输入框被预填污染');
+    t.d.querySelectorAll('.ct-picker button')[4].click();
+    await tick();
+    assert(t.d.querySelector('.ct-text').value === '', '切回原人物后未修改的预填应已清理');
+  } finally { t.close(); }
+
+  const f = await setup('chat', {
+    search: '?figure=zhuyuanzhang&source=zhuyuanzhang%2Fc1',
+    chatMem: { zhuyuanzhang: { history: [], totalRounds: 1, lastTopics: ['旧话题'], lastVisit: 1 } },
+  });
+  try {
+    f.w.confirm = () => true;
+    f.requests.find(r => String(r.url).includes('materials.json')).resolve({
+      sources: [{ id: 'zhuyuanzhang/c1', figure: 'zhuyuanzhang', title: '出身贫寒', text: '濠州钟离', source: '测试出处' }],
+    });
+    await tick();
+    assert(!f.d.querySelector('.ct-source-ref').hidden, '初始应显示引用条');
+    f.d.querySelector('.ct-forget-btn').click();
+    await tick();
+    assert(f.d.querySelector('.ct-source-ref').hidden, '点击忘掉此人后未清理引用条');
+    assert(f.d.querySelector('.ct-text').value === '', '点击忘掉此人后未清理预填');
+  } finally { f.close(); }
+});
+
+await test('错题再测：无错题直访显示空态且不写 storage，非法 quizWrong 被白名单过滤', async () => {
+  const empty = await setup('quiz', { search: '?mode=wrong' });
+  try {
+    assert(empty.d.querySelector('.qz-retest-empty'), '无错题直访缺少空态提示');
+    assert(empty.store.size === 0, '空态直访不应写入 storage');
+    assert(empty.d.querySelector('a[href="profile.html"]'), '空态缺少返回研读画像链接');
+    // 切换顶栏模式仍正常
+    empty.d.querySelectorAll('.qz-mode')[0].click();
+    await tick();
+    assert(!empty.d.querySelector('.qz-formal-root').hidden, '无法从空态切回正式小测');
+  } finally { empty.close(); }
+
+  const dirty = await setup('quiz', {
+    search: '?mode=wrong',
+    progress: { quizWrong: ['fake_q', 'q1', 'q1', 123, null] },
+  });
+  try {
+    assert(dirty.d.querySelectorAll('.qz-wrong-root .qz-item').length === 1, '非法与重复 quizWrong 未被白名单过滤去重');
+    assert(dirty.d.querySelector('.qz-wrong-root').textContent.includes(dirty.w.fixtureData.quiz[0].stem), '合法错题 q1 未渲染');
+  } finally { dirty.close(); }
+});
+
+await test('错题再测：2 题答对 1 题答错 1 题仅销账 1 题且不改正式历史分，全对后画像一致隐藏', async () => {
+  const formalPicks = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // 临时构造
+  const t = await setup('quiz', {
+    search: '?mode=wrong',
+    progress: {
+      quiz: { picks: formalPicks, score: 8, dims: { timeline: { hit: 2, total: 4 }, person: { hit: 3, total: 3 }, institution: { hit: 3, total: 3 } } },
+      quizWrong: ['q1', 'q2'],
+    },
+  });
+  try {
+    const q1 = t.w.fixtureData.quiz.find(q => q.id === 'q1');
+    const q2 = t.w.fixtureData.quiz.find(q => q.id === 'q2');
+    const beforeQuiz = JSON.stringify(JSON.parse(t.store.get('shimais-daming:progress:v1')).quiz);
+    const items = t.d.querySelectorAll('.qz-wrong-root .qz-item');
+    assert(items.length === 2, '应只渲染 2 道错题');
+    // q1 答对，q2 答错
+    items[0].querySelectorAll('.qz-choice')[q1.answer].click();
+    items[1].querySelectorAll('.qz-choice')[(q2.answer + 1) % q2.options.length].click();
+    await tick();
+    t.d.querySelector('.qz-retest-submit').click();
+    await tick();
+    const afterPartial = JSON.parse(t.store.get('shimais-daming:progress:v1'));
+    assert(JSON.stringify(afterPartial.quiz) === beforeQuiz, '错题再测不得篡改 progress.quiz 历史分与作答');
+    assert(afterPartial.quizWrong.length === 1 && afterPartial.quizWrong[0] === 'q2', '应仅保留仍答错的 q2');
+    assert(t.d.querySelector('.qz-retest-summary').textContent.includes('1'), '销账结果摘要缺少数量');
+    // 点击「再测剩余错题」只剩 q2 并答对
+    t.d.querySelector('.qz-retest-again').click();
+    await tick();
+    const rem = t.d.querySelectorAll('.qz-wrong-root .qz-item');
+    assert(rem.length === 1, '再测剩余错题应仅渲染 1 题');
+    rem[0].querySelectorAll('.qz-choice')[q2.answer].click();
+    await tick();
+    t.d.querySelector('.qz-retest-submit').click();
+    await tick();
+    const afterAll = JSON.parse(t.store.get('shimais-daming:progress:v1'));
+    assert(Array.isArray(afterAll.quizWrong) && afterAll.quizWrong.length === 0, '全部答对后 quizWrong 应清空为空数组');
+    assert(JSON.stringify(afterAll.quiz) === beforeQuiz, '全部销账后仍不得篡改 progress.quiz');
+    assert(t.d.querySelector('.qz-wrong-root').textContent.includes('清空'), '缺少全部清空提示');
+
+    // 验证 profile.html 两处展示一致：.pf-wrong 隐藏，.pf-review-list 不再显示「答错了」
+    const pf = await setup('profile', { progress: afterAll });
+    try {
+      assert(!pf.d.querySelector('.pf-wrong'), '全部销账后 .pf-wrong 应隐藏');
+      assert(!pf.d.querySelector('.pf-review-list'), '全部销账后 .pf-review-list 不应再展示答错了');
+      assert(pf.d.querySelector('.pf-content').textContent.includes('全部补齐'), '画像页应显示全部补齐说明');
+    } finally { pf.close(); }
+  } finally { t.close(); }
+});
+
+await test('错题再测：画像页入口、交卷结果入口及部分销账一致性', async () => {
+  const pf = await setup('profile', {
+    progress: {
+      quiz: { picks: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0], score: 8, dims: {} },
+      quizWrong: ['q1'],
+    },
+  });
+  try {
+    const btn = pf.d.querySelector('.pf-wrong .pf-wrong-retest');
+    assert(btn && btn.getAttribute('href') === 'quiz.html?mode=wrong', '画像页错题区缺少跳转 quiz.html?mode=wrong 入口');
+    assert(btn.textContent.includes('1'), '画像页再测按钮应显示待补题数');
+    const reviewItems = pf.d.querySelectorAll('.pf-review-list li');
+    assert(reviewItems.length === 1, '部分销账后 .pf-review-list 应只保留仍在 quizWrong 中的题目');
+  } finally { pf.close(); }
+
+  const qz = await setup('quiz', {
+    progress: {
+      quiz: { picks: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0], score: 8, dims: {} },
+      quizWrong: ['q1'],
+    },
+  });
+  try {
+    const retestBtn = qz.d.querySelector('.qz-wrong .qz-wrong-retest');
+    assert(retestBtn, '交卷结果区 .qz-wrong 缺少错题再测入口');
+    retestBtn.click();
+    await tick();
+    assert(!qz.d.querySelector('.qz-wrong-root').hidden, '点击交卷区入口应切到错题再测视图');
+    assert(qz.d.querySelectorAll('.qz-mode').length === 3, '顶栏模式按钮应保持原有 3 个不变');
+    // 切换至 AI 练习 / 专题模式互不干扰
+    qz.d.querySelectorAll('.qz-mode')[1].click();
+    await tick();
+    assert(qz.d.querySelector('.qz-wrong-root').hidden && !qz.d.querySelector('.qz-practice-root').hidden, '切到 AI 练习应隐藏错题再测');
+    qz.d.querySelectorAll('.qz-mode')[2].click();
+    await tick();
+    assert(!qz.d.querySelector('.qz-topic-root').hidden && qz.d.querySelector('.qz-practice-root').hidden, '切到专题模式应正常显示');
+  } finally { qz.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>
