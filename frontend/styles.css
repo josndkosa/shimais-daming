@@ -541,6 +541,12 @@ body[data-page="index"] {
   color: var(--gold);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .daily-material {
+    transition: none;
+  }
+}
+
 /* ---------- 主线问题 ---------- */
 
 .question-section {
