@@ -70,6 +70,224 @@
     }
   }
 
+  /* ---------- 研读同步码：版本前缀 + UTF-8 Base64URL + CRC32，仅含白名单进度与脱敏对话摘要 ---------- */
+
+  const SYNC_PREFIX = "SMDM1:";
+  const SYNC_MAX_BYTES = 32768;
+
+  function cleanChatTopic(value) {
+    return typeof value === "string"
+      ? value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "")
+      : "";
+  }
+
+  function crc32Hex(bytes) {
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i];
+      for (let j = 0; j < 8; j++) {
+        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+    }
+    return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function bytesToBase64Url(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function base64UrlToBytes(text) {
+    if (!/^[A-Za-z0-9\-_]+$/.test(text)) return null;
+    const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
+    let bin;
+    try {
+      bin = atob(padded);
+    } catch {
+      return null;
+    }
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function sanitizeSyncProgress(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+
+    const validEvents = new Set(data.timeline.events.map((e) => e.id));
+    if (raw.timeline && typeof raw.timeline === "object" && !Array.isArray(raw.timeline) && Array.isArray(raw.timeline.read)) {
+      const read = [...new Set(raw.timeline.read.filter((id) => typeof id === "string" && validEvents.has(id)))];
+      if (read.length) out.timeline = { read };
+    }
+
+    const decisionMap = new Map(data.decisions.map((sc) => [sc.id, sc]));
+    if (raw.decisions && typeof raw.decisions === "object" && !Array.isArray(raw.decisions)) {
+      const done = Array.isArray(raw.decisions.done)
+        ? [...new Set(raw.decisions.done.filter((id) => typeof id === "string" && decisionMap.has(id)))]
+        : [];
+      const picks = {};
+      if (raw.decisions.picks && typeof raw.decisions.picks === "object" && !Array.isArray(raw.decisions.picks)) {
+        data.decisions.forEach((sc) => {
+          const pick = raw.decisions.picks[sc.id];
+          if (typeof pick === "string" && sc.choices.some((c) => c.key === pick)) {
+            picks[sc.id] = pick;
+          }
+        });
+      }
+      if (done.length || Object.keys(picks).length) out.decisions = { done, picks };
+    }
+
+    const playableMap = new Map(data.qinli.filter((s) => s.playable).map((s) => [s.id, s]));
+    if (raw.qinli && typeof raw.qinli === "object" && !Array.isArray(raw.qinli)) {
+      const done = Array.isArray(raw.qinli.done)
+        ? [...new Set(raw.qinli.done.filter((id) => typeof id === "string" && playableMap.has(id)))]
+        : [];
+      let current = null;
+      const cur = raw.qinli.current;
+      if (cur && typeof cur === "object" && !Array.isArray(cur) && typeof cur.storyId === "string" && playableMap.has(cur.storyId)) {
+        const story = playableMap.get(cur.storyId);
+        const sceneCount = Array.isArray(story.scenes) ? story.scenes.length : 0;
+        const idx = cur.sceneIndex;
+        if (Number.isInteger(idx) && idx >= 0 && idx < sceneCount) {
+          current = {
+            storyId: cur.storyId,
+            sceneIndex: idx,
+            prestige: Number.isFinite(cur.prestige) ? Math.max(0, Math.min(100, cur.prestige)) : 50,
+            morale: Number.isFinite(cur.morale) ? Math.max(0, Math.min(100, cur.morale)) : 50,
+          };
+          if (cur.sixC === true) current.sixC = true;
+        }
+      }
+      if (done.length || current) {
+        out.qinli = { done };
+        if (current) out.qinli.current = current;
+      }
+    }
+
+    if (raw.qinliEndings && typeof raw.qinliEndings === "object" && !Array.isArray(raw.qinliEndings)) {
+      const endings = {};
+      data.qinli.filter((s) => s.playable).forEach((story) => {
+        const arr = raw.qinliEndings[story.id];
+        if (!Array.isArray(arr)) return;
+        const validEnds = new Set((Array.isArray(story.endings) ? story.endings : []).map((e) => e.id));
+        const filtered = [...new Set(arr.filter((id) => typeof id === "string" && validEnds.has(id)))];
+        if (filtered.length) endings[story.id] = filtered;
+      });
+      if (Object.keys(endings).length) out.qinliEndings = endings;
+    }
+
+    if (raw.cards && typeof raw.cards === "object" && !Array.isArray(raw.cards) && raw.cards.opened === true) {
+      out.cards = { opened: true };
+    }
+
+    if (raw.quiz && typeof raw.quiz === "object" && !Array.isArray(raw.quiz)) {
+      const qOut = {};
+      if (Array.isArray(raw.quiz.picks)) {
+        const picks = raw.quiz.picks.slice(0, data.quiz.length).map((pick, i) => {
+          const q = data.quiz[i];
+          return q && Number.isInteger(pick) && pick >= 0 && pick < q.options.length ? pick : null;
+        });
+        if (picks.length) qOut.picks = picks;
+      }
+      if (Number.isInteger(raw.quiz.score) && raw.quiz.score >= 0 && raw.quiz.score <= data.quiz.length) {
+        qOut.score = raw.quiz.score;
+      }
+      if (raw.quiz.dims && typeof raw.quiz.dims === "object" && !Array.isArray(raw.quiz.dims)) {
+        const dims = {};
+        Object.keys(data.dimLabels).forEach((dim) => {
+          const entry = raw.quiz.dims[dim];
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+          if (Number.isInteger(entry.hit) && Number.isInteger(entry.total) && entry.hit >= 0 && entry.total >= 0 && entry.hit <= entry.total) {
+            dims[dim] = { hit: entry.hit, total: entry.total };
+          }
+        });
+        if (Object.keys(dims).length) qOut.dims = dims;
+      }
+      if (Object.keys(qOut).length) out.quiz = qOut;
+    }
+
+    const validQuizIds = new Set(data.quiz.map((q) => q.id));
+    if (Array.isArray(raw.quizWrong)) {
+      const wrong = [...new Set(raw.quizWrong.filter((id) => typeof id === "string" && validQuizIds.has(id)))];
+      if (wrong.length) out.quizWrong = wrong;
+    }
+
+    if (raw.chat && typeof raw.chat === "object" && !Array.isArray(raw.chat) && raw.chat.started === true) {
+      out.chat = { started: true };
+    }
+
+    if (raw.lastRead && typeof raw.lastRead === "object" && !Array.isArray(raw.lastRead) && resolveLastRead(raw.lastRead)) {
+      out.lastRead = { kind: raw.lastRead.kind, id: raw.lastRead.id };
+    }
+
+    const research = normalizeResearch(raw.research);
+    if (research) out.research = research;
+
+    return out;
+  }
+
+  function sanitizeSyncChatMem(raw, forStorage) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    data.chatFigures.forEach((fig) => {
+      const entry = raw[fig.id];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+      const roundsNum = Number(entry.totalRounds);
+      const totalRounds = Number.isFinite(roundsNum) && roundsNum > 0 ? Math.floor(roundsNum) : 0;
+      const lastTopics = (Array.isArray(entry.lastTopics) ? entry.lastTopics : [])
+        .map((t) => Array.from(cleanChatTopic(t)).slice(0, CHATMEM_TOPIC_MAX).join(""))
+        .filter((t) => t.trim())
+        .slice(-3);
+      if (totalRounds > 0 || lastTopics.length > 0) {
+        out[fig.id] = forStorage
+          ? { history: [], totalRounds, lastTopics, lastVisit: 0 }
+          : { totalRounds, lastTopics };
+      }
+    });
+    return out;
+  }
+
+  function encodeSyncCode(progress, chatMem) {
+    const payload = {
+      v: 1,
+      p: sanitizeSyncProgress(progress),
+      m: sanitizeSyncChatMem(chatMem, false),
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    return SYNC_PREFIX + bytesToBase64Url(bytes) + "." + crc32Hex(bytes);
+  }
+
+  function decodeSyncCode(input) {
+    const trimmed = typeof input === "string" ? input.trim() : "";
+    if (!trimmed) return { ok: false, reason: "empty" };
+    if (trimmed.length > SYNC_MAX_BYTES) return { ok: false, reason: "too_long" };
+    if (!trimmed.startsWith(SYNC_PREFIX)) return { ok: false, reason: "invalid" };
+    const body = trimmed.slice(SYNC_PREFIX.length);
+    const dot = body.lastIndexOf(".");
+    if (dot <= 0) return { ok: false, reason: "invalid" };
+    const payloadPart = body.slice(0, dot);
+    const checkPart = body.slice(dot + 1).toLowerCase();
+    if (!/^[0-9a-f]{8}$/.test(checkPart)) return { ok: false, reason: "invalid" };
+    const bytes = base64UrlToBytes(payloadPart);
+    if (!bytes || crc32Hex(bytes) !== checkPart) return { ok: false, reason: "invalid" };
+    let parsed;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return { ok: false, reason: "invalid" };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.v !== 1) {
+      return { ok: false, reason: "invalid" };
+    }
+    return {
+      ok: true,
+      progress: sanitizeSyncProgress(parsed.p),
+      chatMem: sanitizeSyncChatMem(parsed.m, true),
+    };
+  }
+
   /* ---------- 对话记忆存储：独立 key，与研读进度分开存放 ---------- */
 
   const CHATMEM_KEY = "shimais-daming:chatmem:v1";
@@ -89,8 +307,10 @@
   function saveChatMem(map) {
     try {
       localStorage.setItem(CHATMEM_KEY, JSON.stringify(map));
+      return true;
     } catch {
       /* 隐私模式等写入失败时保持只读体验 */
+      return false;
     }
   }
 
@@ -2887,6 +3107,109 @@
         box.appendChild(recSec);
       }
 
+      const syncUi = ui.sync;
+      const syncSec = el("section", "pf-sync");
+      syncSec.appendChild(el("h2", "section-title", syncUi.title));
+      syncSec.appendChild(el("p", "pf-sync-note", syncUi.note));
+
+      const syncGrid = el("div", "pf-sync-grid");
+
+      const exportCol = el("div", "pf-sync-col");
+      const exportOut = el("textarea", "pf-sync-box pf-sync-output");
+      exportOut.readOnly = true;
+      exportOut.setAttribute("aria-label", syncUi.exportBtn);
+      exportOut.placeholder = syncUi.exportPlaceholder;
+      const exportActions = el("div", "pf-sync-actions");
+      const exportBtn = el("button", "pf-sync-btn pf-sync-btn-primary", syncUi.exportBtn);
+      exportBtn.type = "button";
+      exportBtn.classList.add("pf-sync-export");
+      const copyBtn = el("button", "pf-sync-btn pf-sync-copy", syncUi.copyBtn);
+      copyBtn.type = "button";
+      exportActions.append(exportBtn, copyBtn);
+      exportCol.append(exportOut, exportActions);
+
+      const importCol = el("div", "pf-sync-col");
+      const importLabel = el("label", "pf-sync-label", syncUi.importLabel);
+      const importIn = el("textarea", "pf-sync-box pf-sync-input");
+      importIn.id = "pf-sync-input";
+      importLabel.setAttribute("for", importIn.id);
+      importIn.placeholder = syncUi.importPlaceholder;
+      importIn.setAttribute("spellcheck", "false");
+      const importActions = el("div", "pf-sync-actions");
+      const importBtn = el("button", "pf-sync-btn pf-sync-btn-primary pf-sync-import", syncUi.importBtn);
+      importBtn.type = "button";
+      importActions.appendChild(importBtn);
+      importCol.append(importLabel, importIn, importActions);
+
+      syncGrid.append(exportCol, importCol);
+      syncSec.appendChild(syncGrid);
+
+      const syncStatus = el("p", "pf-sync-status");
+      syncStatus.setAttribute("role", "status");
+      syncStatus.setAttribute("aria-live", "polite");
+      const setSyncStatus = (text, isError) => {
+        syncStatus.textContent = text || "";
+        syncStatus.classList.toggle("is-error", !!isError);
+      };
+      if (lastSyncStatus) setSyncStatus(lastSyncStatus.text, lastSyncStatus.isError);
+      syncSec.appendChild(syncStatus);
+
+      exportBtn.addEventListener("click", () => {
+        exportOut.value = encodeSyncCode(loadProgress(), loadChatMem());
+        setSyncStatus("", false);
+      });
+
+      copyBtn.addEventListener("click", () => {
+        if (!exportOut.value) {
+          exportOut.value = encodeSyncCode(loadProgress(), loadChatMem());
+        }
+        const value = exportOut.value;
+        const fallback = () => {
+          exportOut.focus();
+          exportOut.select();
+          setSyncStatus(syncUi.copyFailMsg, true);
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(value).then(
+            () => setSyncStatus(syncUi.copiedMsg, false),
+            fallback,
+          );
+        } else {
+          fallback();
+        }
+      });
+
+      importBtn.addEventListener("click", () => {
+        const decoded = decodeSyncCode(importIn.value);
+        if (!decoded.ok) {
+          const msg = decoded.reason === "empty"
+            ? syncUi.errEmpty
+            : decoded.reason === "too_long"
+              ? syncUi.errTooLong
+              : syncUi.errInvalid;
+          setSyncStatus(msg, true);
+          return;
+        }
+        const hasLocal =
+          Object.keys(sanitizeSyncProgress(loadProgress())).length > 0 ||
+          Object.keys(sanitizeSyncChatMem(loadChatMem(), false)).length > 0;
+        if (hasLocal && !window.confirm(syncUi.confirmOverwrite)) {
+          setSyncStatus(syncUi.importCancelled, false);
+          return;
+        }
+        if (!writeProgress(decoded.progress)) {
+          setSyncStatus(syncUi.errStorageFail, true);
+          return;
+        }
+        if (!saveChatMem(decoded.chatMem)) {
+          setSyncStatus(syncUi.errStorageFail, true);
+          return;
+        }
+        lastSyncStatus = { text: syncUi.importSuccess, isError: false };
+        wrap.replaceChildren(buildContent());
+      });
+
+      box.appendChild(syncSec);
       box.appendChild(el("p", "pf-privacy", ui.privacy));
       requestAnimationFrame(() => {
         tlFill.style.width = (read.length / data.timeline.events.length) * 100 + "%";
@@ -2895,11 +3218,12 @@
       return box;
     }
 
+    let lastSyncStatus = null;
     wrap.appendChild(buildContent());
     app.appendChild(wrap);
 
     window.addEventListener("storage", (e) => {
-      if (e.key !== PROGRESS_KEY) return;
+      if (e.key !== PROGRESS_KEY && e.key !== CHATMEM_KEY) return;
       wrap.replaceChildren(buildContent());
     });
   }
