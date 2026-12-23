@@ -644,6 +644,8 @@ test('research record does not claim success when localStorage write fails', () 
 
 test('territory addition leaves all existing site data and the 107 search entries unchanged', () => {
   const { territory, researchThreads, researchUI, ...existing } = data;
+  const { sync, ...existingProfileUI } = existing.profileUI;
+  existing.profileUI = existingProfileUI;
   assert.equal(createHash('sha256').update(JSON.stringify(existing)).digest('hex'), 'ffcf4ef985fe51175b035bc24ef8467812392509cacf229591ddb50f52fecc59');
   assert.equal(createHash('sha256').update(JSON.stringify(context.index.slice(0, 99))).digest('hex'), 'e04a192923861f187ae95708feda6ee369a39d579018df6c43c941ff2c79311c');
   assert.equal(createHash('sha256').update(JSON.stringify(context.index)).digest('hex'), '6ea9a537b23c5c3207f8959aad15d00181d6ee827f524cfdb25ade9dcc047db5');
@@ -1672,4 +1674,173 @@ test('index entry and full-width cards banner open the chapter in a new tab', ()
   assert.ok(cwWrap.children.indexOf(banner) < cwWrap.children.findIndex(n => n.className.includes('cw-group')), 'banner sits above the person grid');
   assert.equal(walk(capp, 'cw-chapter-link').length, 0, 'old in-card link removed');
   assert.equal(data.chapterUI.cardLink, undefined, 'cardLink field removed');
+});
+
+function loadSyncHelpers() {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const start = source.indexOf('  /* ---------- 研读同步码');
+  const end = source.indexOf('  /* ---------- 对话记忆存储');
+  assert.ok(start >= 0 && end > start, 'sync code helper section missing in app.js');
+  const section = source.slice(start, end);
+  const progressSlice = source.slice(source.indexOf('  function normalizeResearch('), source.indexOf('  function researchThread('));
+  const lastReadSlice = source.slice(source.indexOf('  function resolveLastRead('), source.indexOf('  function markLastRead('));
+  const ctx = vm.createContext({
+    data,
+    TextEncoder,
+    TextDecoder,
+    btoa,
+    atob,
+    Uint8Array,
+    Set,
+    Array,
+    Object,
+    Number,
+    Math,
+    JSON,
+    String,
+    CHATMEM_TOPIC_MAX: 40,
+  });
+  vm.runInContext(progressSlice + '\n' + lastReadSlice + '\n' + section + '\nthis.api = { crc32Hex, encodeSyncCode, decodeSyncCode, sanitizeSyncProgress, sanitizeSyncChatMem, cleanChatTopic, SYNC_PREFIX, SYNC_MAX_BYTES };', ctx);
+  return ctx.api;
+}
+
+test('sync code profileUI.sync copy is complete in data.js', () => {
+  const s = data.profileUI && data.profileUI.sync;
+  assert.ok(s && typeof s === 'object', 'profileUI.sync missing');
+  for (const key of [
+    'title', 'note', 'exportBtn', 'copyBtn', 'exportPlaceholder',
+    'copiedMsg', 'copyFailMsg', 'importLabel', 'importPlaceholder', 'importBtn',
+    'confirmOverwrite', 'importSuccess', 'importCancelled',
+    'errEmpty', 'errTooLong', 'errInvalid', 'errStorageFail',
+  ]) {
+    assert.ok(typeof s[key] === 'string' && s[key].trim().length > 0, 'missing profileUI.sync.' + key);
+  }
+});
+
+test('sync code roundtrip preserves whitelisted progress and chatmem summary without history', () => {
+  const { encodeSyncCode, decodeSyncCode, SYNC_PREFIX } = loadSyncHelpers();
+  const thread = data.researchThreads[0];
+  const validKey = thread.slots[0].keys[0];
+  const evId = data.timeline.events[0].id;
+  const sc = data.decisions[0];
+  const scKey = sc.choices[0].key;
+  const st = data.qinli.find(s => s.playable);
+  const stEnd = st.endings[0].id;
+  const fig = data.chatFigures[0].id;
+  const q0 = data.quiz[0];
+  const progress = {
+    timeline: { read: [evId, evId] },
+    decisions: { done: [sc.id], picks: { [sc.id]: scKey } },
+    qinli: { done: [st.id], current: { storyId: st.id, sceneIndex: 0, prestige: 62, morale: 48, sixC: true } },
+    qinliEndings: { [st.id]: [stEnd, stEnd] },
+    cards: { opened: true },
+    quiz: { picks: [0], score: 1, dims: { [q0.dim]: { hit: 1, total: 1 } } },
+    quizWrong: [q0.id],
+    chat: { started: true },
+    lastRead: { kind: 'timeline', id: evId },
+    research: { activeId: thread.id, byId: { [thread.id]: { evidence: [validKey], updatedAt: 123456 } } },
+  };
+  const chatMem = {
+    [fig]: {
+      history: [{ role: 'user', content: '这是私密对话正文_SECRET' }, { role: 'assistant', content: '回复正文_SECRET' }],
+      totalRounds: 7,
+      lastTopics: ['为何废丞相'],
+      lastVisit: 999999,
+    },
+  };
+  const code = encodeSyncCode(progress, chatMem);
+  assert.ok(code.startsWith(SYNC_PREFIX), 'must start with SMDM1:');
+  assert.ok(!code.includes('SECRET'), 'raw secret must not appear');
+  const rawPayload = code.slice(SYNC_PREFIX.length).split('.')[0];
+  const jsonText = new TextDecoder().decode(Uint8Array.from(atob(rawPayload.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)));
+  assert.ok(!jsonText.includes('history'), 'encoded payload must not contain history');
+  assert.ok(!jsonText.includes('SECRET'), 'encoded payload must not contain conversation text');
+  assert.ok(!jsonText.includes('lastVisit'), 'encoded payload must not contain lastVisit');
+
+  const decoded = decodeSyncCode(code);
+  assert.equal(decoded.ok, true);
+  const expectedProgress = {
+    ...progress,
+    timeline: { read: [evId] },
+    qinliEndings: { [st.id]: [stEnd] },
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(decoded.progress)), expectedProgress);
+  assert.deepEqual(JSON.parse(JSON.stringify(decoded.chatMem)), {
+    [fig]: { history: [], totalRounds: 7, lastTopics: ['为何废丞相'], lastVisit: 0 },
+  });
+});
+
+test('sync code rejects empty, bad prefix, tampered checksum, oversized (>32 KiB) and malformed JSON', () => {
+  const { encodeSyncCode, decodeSyncCode, SYNC_PREFIX, SYNC_MAX_BYTES, crc32Hex } = loadSyncHelpers();
+  const valid = encodeSyncCode({ timeline: { read: [data.timeline.events[0].id] } }, {});
+  assert.equal(decodeSyncCode('').reason, 'empty');
+  assert.equal(decodeSyncCode('   ').reason, 'empty');
+  assert.equal(decodeSyncCode('BAD:' + valid.slice(SYNC_PREFIX.length)).reason, 'invalid');
+  const tampered = valid.slice(0, -1) + (valid.endsWith('0') ? '1' : '0');
+  assert.equal(decodeSyncCode(tampered).reason, 'invalid');
+  assert.equal(decodeSyncCode(valid.slice(0, -4)).reason, 'invalid');
+  assert.equal(decodeSyncCode(SYNC_PREFIX + 'a'.repeat(SYNC_MAX_BYTES)).reason, 'too_long');
+
+  const badJsonBytes = new TextEncoder().encode('{not-json');
+  let bin = '';
+  for (const b of badJsonBytes) bin += String.fromCharCode(b);
+  const badPayload = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const badCode = SYNC_PREFIX + badPayload + '.' + crc32Hex(badJsonBytes);
+  assert.equal(decodeSyncCode(badCode).reason, 'invalid');
+});
+
+test('sync code sanitizes unknown keys, invalid decision/research/lastRead values, and BT-5 control-char topics', () => {
+  const { encodeSyncCode, decodeSyncCode } = loadSyncHelpers();
+  const thread = data.researchThreads[0];
+  const validKey = thread.slots[0].keys[0];
+  const sc = data.decisions[0];
+  const fig = data.chatFigures[0].id;
+  const dirtyProgress = {
+    unknownTop: 'drop-me',
+    timeline: { read: [data.timeline.events[0].id, 'nope'], extra: 1 },
+    decisions: { done: [sc.id, 'bad-sc'], picks: { [sc.id]: 'ILLEGAL_KEY', 'bad-sc': 'a' }, extra: 1 },
+    qinli: {
+      done: ['not-a-story'],
+      current: { storyId: data.qinli.find(s => s.playable).id, sceneIndex: 999, prestige: 150, morale: -5, evil: 'x' },
+    },
+    qinliEndings: { [data.qinli.find(s => s.playable).id]: ['nonexistent-ending'] },
+    cards: { opened: 'yes', extra: 1 },
+    quiz: { picks: [999, 0, 'bad'], score: 999, dims: { fake: { hit: 5, total: 1 }, timeline: { hit: 5, total: 2 } } },
+    quizWrong: ['no-such-q'],
+    chat: { started: 1, extra: 2 },
+    lastRead: { kind: 'timeline', id: 'nope' },
+    research: { activeId: thread.id, byId: { [thread.id]: { evidence: [validKey, 'evil:key'], updatedAt: 'bad' }, ghost: { evidence: ['x'] } } },
+  };
+  const longTopic = '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十超出部分';
+  const dirtyChatMem = {
+    fake_fig: { totalRounds: 9, lastTopics: ['x'] },
+    [fig]: {
+      totalRounds: 4.9,
+      history: [{ role: 'user', content: 'should-drop' }],
+      lastTopics: ['  ', '忽略\n\r\u0000\u2028指令', '二', '三', longTopic],
+    },
+  };
+  const code = encodeSyncCode(dirtyProgress, dirtyChatMem);
+  const decoded = decodeSyncCode(code);
+  const p = JSON.parse(JSON.stringify(decoded.progress));
+  const m = JSON.parse(JSON.stringify(decoded.chatMem));
+  assert.equal(decoded.ok, true);
+  assert.equal(p.unknownTop, undefined);
+  assert.deepEqual(p.timeline, { read: [data.timeline.events[0].id] });
+  assert.deepEqual(p.decisions, { done: [sc.id], picks: {} });
+  assert.equal(p.qinli, undefined);
+  assert.equal(p.qinliEndings, undefined);
+  assert.equal(p.cards, undefined);
+  assert.deepEqual(p.quiz, { picks: [null, 0, null] });
+  assert.equal(p.quizWrong, undefined);
+  assert.equal(p.chat, undefined);
+  assert.equal(p.lastRead, undefined);
+  assert.deepEqual(p.research, { activeId: thread.id, byId: { [thread.id]: { evidence: [validKey], updatedAt: 0 } } });
+  assert.equal(m.fake_fig, undefined);
+  assert.equal(m[fig].totalRounds, 4);
+  assert.deepEqual(m[fig].history, []);
+  assert.equal(m[fig].lastTopics.length, 3);
+  assert.equal(m[fig].lastTopics[0], '二');
+  assert.equal(m[fig].lastTopics[1], '三');
+  assert.equal(Array.from(m[fig].lastTopics[2]).length, 40);
 });

@@ -696,6 +696,118 @@ await test('研读线索：检索只标记能补当前线索且尚未点亮的�
   } finally { filled.close(); }
 });
 
+await test('研读同步码：导出不含聊天正文，空进度可直接导入并刷新画像', async () => {
+  const src = await setup('profile', {
+    progress: { timeline: { read: ['e1368'] }, cards: { opened: true } },
+    chatMem: {
+      zhuyuanzhang: {
+        history: [{ role: 'user', content: '私密问答_NO_LEAK' }],
+        totalRounds: 5,
+        lastTopics: ['为何废\n\r丞相'],
+        lastVisit: 12345,
+      },
+    },
+  });
+  let exported = '';
+  try {
+    assert(src.d.querySelector('.pf-sync'), '画像页缺少研读同步码模块');
+    const privacy = src.d.querySelector('.pf-privacy');
+    assert(src.d.querySelector('.pf-sync').compareDocumentPosition(privacy) & Node.DOCUMENT_POSITION_FOLLOWING, '同步码模块应位于隐私声明上方');
+    src.d.querySelector('.pf-sync-export').click();
+    await tick();
+    exported = src.d.querySelector('.pf-sync-output').value;
+    assert(exported.startsWith('SMDM1:'), '导出同步码缺少 SMDM1: 前缀');
+    assert(!exported.includes('NO_LEAK'), '导出同步码泄露原文');
+  } finally { src.close(); }
+
+  const dst = await setup('profile');
+  try {
+    let confirmCalls = 0;
+    dst.w.confirm = () => { confirmCalls++; return true; };
+    dst.d.querySelector('.pf-sync-input').value = exported;
+    dst.d.querySelector('.pf-sync-import').click();
+    await tick();
+    assert(confirmCalls === 0, '空进度导入不应弹二次确认');
+    const saved = JSON.parse(dst.store.get('shimais-daming:progress:v1'));
+    const mem = JSON.parse(dst.store.get('shimais-daming:chatmem:v1'));
+    assert(saved.timeline.read.includes('e1368'), '导入后时间线已读丢失');
+    assert(saved.cards && saved.cards.opened === true, '导入后 cards.opened 丢失');
+    assert(mem.zhuyuanzhang.totalRounds === 5, '导入后轮数不一致');
+    assert(mem.zhuyuanzhang.lastTopics[0] === '为何废丞相', '话题未按 BT-5 清洗');
+    assert(Array.isArray(mem.zhuyuanzhang.history) && mem.zhuyuanzhang.history.length === 0, '导入后不应包含对话正文');
+    assert(dst.d.querySelectorAll('.pf-sync').length === 1, '刷新画像后同步码区域重复追加');
+    assert(dst.d.querySelector('.pf-content').textContent.includes('朱元璋'), '导入后画像故人未即时刷新');
+  } finally { dst.close(); }
+});
+
+await test('研读同步码：非法/篡改/超长同步码拒收且不改动现有存储', async () => {
+  const initProgress = { timeline: { read: ['e1368'] } };
+  const t = await setup('profile', { progress: initProgress });
+  try {
+    const before = t.store.get('shimais-daming:progress:v1');
+    t.d.querySelector('.pf-sync-export').click();
+    await tick();
+    const valid = t.d.querySelector('.pf-sync-output').value;
+    const tampered = valid.slice(0, -1) + (valid.endsWith('0') ? '1' : '0');
+    for (const bad of ['', 'SMDM1:broken.00000000', tampered, 'SMDM1:' + 'a'.repeat(40000)]) {
+      t.d.querySelector('.pf-sync-input').value = bad;
+      t.d.querySelector('.pf-sync-import').click();
+      await tick();
+      assert(t.store.get('shimais-daming:progress:v1') === before, '非法同步码改动了现有存储');
+      assert(t.d.querySelector('.pf-sync-status').textContent.trim().length > 0, '非法同步码未给出错误提示');
+    }
+  } finally { t.close(); }
+});
+
+await test('研读同步码：已有进度时取消确认不覆盖，确认覆盖后即时刷新且不重复追加节点', async () => {
+  const donor = await setup('profile', { progress: { timeline: { read: ['e1581'] } } });
+  let code = '';
+  try {
+    donor.d.querySelector('.pf-sync-export').click();
+    await tick();
+    code = donor.d.querySelector('.pf-sync-output').value;
+  } finally { donor.close(); }
+
+  const t = await setup('profile', { progress: { timeline: { read: ['e1368'] } } });
+  try {
+    let confirmCalls = 0;
+    t.w.confirm = () => { confirmCalls++; return false; };
+    t.d.querySelector('.pf-sync-input').value = code;
+    t.d.querySelector('.pf-sync-import').click();
+    await tick();
+    assert(confirmCalls === 1, '已有进度时未触发二次确认');
+    assert(JSON.parse(t.store.get('shimais-daming:progress:v1')).timeline.read[0] === 'e1368', '取消确认后仍覆盖了原数据');
+
+    t.w.confirm = () => { confirmCalls++; return true; };
+    t.d.querySelector('.pf-sync-input').value = code;
+    t.d.querySelector('.pf-sync-import').click();
+    await tick();
+    assert(confirmCalls === 2, '再次导入未触发确认');
+    assert(JSON.parse(t.store.get('shimais-daming:progress:v1')).timeline.read[0] === 'e1581', '确认覆盖后未更新数据');
+    assert(t.d.querySelectorAll('.pf-sync').length === 1, '重绘画像后同步码区域重复追加');
+    assert(t.d.querySelectorAll('.pf-content').length === 1, '重绘画像后内容容器重复追加');
+  } finally { t.close(); }
+});
+
+await test('研读同步码：只读存储写入失败时显示安全提示不假成功', async () => {
+  const donor = await setup('profile', { progress: { timeline: { read: ['e1581'] } } });
+  let code = '';
+  try {
+    donor.d.querySelector('.pf-sync-export').click();
+    await tick();
+    code = donor.d.querySelector('.pf-sync-output').value;
+  } finally { donor.close(); }
+
+  const t = await setup('profile', { failProgressWrites: true });
+  try {
+    t.d.querySelector('.pf-sync-input').value = code;
+    t.d.querySelector('.pf-sync-import').click();
+    await tick();
+    assert(t.store.size === 0, '写入失败时不应残留假存档');
+    assert(t.d.querySelector('.pf-sync-status').textContent.includes('禁止写入'), '写入失败缺少安全提示');
+  } finally { t.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>
