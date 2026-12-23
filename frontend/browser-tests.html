@@ -1034,6 +1034,118 @@ await test('错题再测：画像页入口、交卷结果入口及部分销账�
   } finally { qz.close(); }
 });
 
+await test('错题再测：DOM 结构与 CSS 类名契约对齐正式小测', async () => {
+  const t = await setup('quiz', {
+    search: '?mode=wrong',
+    progress: { quizWrong: ['q1'] },
+  });
+  try {
+    const root = t.d.querySelector('.qz-wrong-root');
+    assert(root.querySelector('.qz-head .qz-num'), '缺少 .qz-head .qz-num');
+    assert(root.querySelector('.qz-head .qz-dim'), '缺少 .qz-head .qz-dim');
+    assert(root.querySelector('.qz-head .qz-stem'), '缺少 .qz-head .qz-stem');
+    const group = root.querySelector('.qz-choices[role="group"]');
+    assert(group && group.getAttribute('aria-label'), '缺少 .qz-choices[role="group"][aria-label]');
+    assert(root.querySelectorAll('.qz-key').length === 4, '缺少 4 个 .qz-key');
+    assert(root.querySelectorAll('.qz-choice-label').length === 4, '缺少 4 个 .qz-choice-label');
+    assert(root.querySelector('.qz-explain[aria-live="polite"] .qz-explain-label'), '缺少 .qz-explain[aria-live="polite"] .qz-explain-label');
+    assert(root.querySelector('.qz-submit > .qz-submit-btn.qz-retest-submit'), '缺少 .qz-submit > .qz-submit-btn.qz-retest-submit');
+    assert(!root.querySelector('.qz-options'), '不应再出现 .qz-options');
+    assert(!root.querySelector('.qz-letter'), '不应再出现 .qz-letter');
+    assert(!root.querySelector('.qz-submit-bar'), '不应再出现 .qz-submit-bar');
+    assert(!root.querySelector('button.qz-submit'), 'button 上不应直接挂 .qz-submit');
+  } finally { t.close(); }
+});
+
+await test('错题再测：交卷结果区按钮数量与当前 quizWrong 实时同步', async () => {
+  const q1 = await setup('quiz', {
+    progress: {
+      quiz: { picks: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0], score: 8, dims: {} },
+      quizWrong: ['q1', 'q2'],
+    },
+  });
+  try {
+    const q1Data = q1.w.fixtureData.quiz.find(q => q.id === 'q1');
+    const q2Data = q1.w.fixtureData.quiz.find(q => q.id === 'q2');
+    const initBtn = q1.d.querySelector('.qz-wrong .qz-wrong-retest');
+    assert(initBtn && initBtn.textContent.includes('2'), '初始应显示只重测这 2 道错题');
+    initBtn.click();
+    await tick();
+    let items = q1.d.querySelectorAll('.qz-wrong-root .qz-item');
+    items[0].querySelectorAll('.qz-choice')[q1Data.answer].click();
+    items[1].querySelectorAll('.qz-choice')[(q2Data.answer + 1) % q2Data.options.length].click();
+    await tick();
+    q1.d.querySelector('.qz-retest-submit').click();
+    await tick();
+    // 切回正式小测 Tab：应实时更新为 1 道
+    q1.d.querySelectorAll('.qz-mode')[0].click();
+    await tick();
+    const afterOneBtn = q1.d.querySelector('.qz-wrong .qz-wrong-retest');
+    assert(afterOneBtn && afterOneBtn.textContent.includes('1'), '答对 1 题后切回正式 Tab 按钮应更新为 1 道');
+    // 再测剩余 q2 并答对
+    afterOneBtn.click();
+    await tick();
+    items = q1.d.querySelectorAll('.qz-wrong-root .qz-item');
+    items[0].querySelectorAll('.qz-choice')[q2Data.answer].click();
+    await tick();
+    q1.d.querySelector('.qz-retest-submit').click();
+    await tick();
+    // 切回正式小测 Tab：全部销账后按钮应隐藏
+    q1.d.querySelectorAll('.qz-mode')[0].click();
+    await tick();
+    assert(!q1.d.querySelector('.qz-wrong .qz-wrong-retest'), '全部销账后正式 Tab 不应再显示 .qz-wrong-retest');
+  } finally { q1.close(); }
+});
+
+await test('P0-1 × P0-3：错题全部销账后经同步码导出再导入不得复活已销账错题', async () => {
+  const clearedState = {
+    quiz: { picks: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0], score: 8, dims: { timeline: { hit: 2, total: 4 } } },
+    quizWrong: [],
+  };
+  const src = await setup('profile', { progress: clearedState });
+  let code = '';
+  try {
+    assert(src.d.querySelectorAll('.pf-review-list li').length === 0, '导出前不应有待补错题');
+    assert(src.d.querySelector('.pf-content').textContent.includes('全部补齐'), '导出前应显示全部补齐说明');
+    src.d.querySelector('.pf-sync-export').click();
+    await tick();
+    code = src.d.querySelector('.pf-sync-output').value;
+  } finally { src.close(); }
+
+  const dst = await setup('profile');
+  try {
+    dst.d.querySelector('.pf-sync-input').value = code;
+    dst.d.querySelector('.pf-sync-import').click();
+    await tick();
+    const saved = JSON.parse(dst.store.get('shimais-daming:progress:v1'));
+    assert(Array.isArray(saved.quizWrong) && saved.quizWrong.length === 0, '同步码导入后 quizWrong 应仍为 []');
+    assert(dst.d.querySelectorAll('.pf-review-list li').length === 0, '同步码导入后不得复活 .pf-review-list');
+    assert(dst.d.querySelector('.pf-content').textContent.includes('全部补齐'), '同步码导入后应仍显示全部补齐说明');
+  } finally { dst.close(); }
+});
+
+await test('P0-2 边界：目标人物本轮已满 10 轮时携带合法 source 进入 chat 不预填隐藏草稿', async () => {
+  const t = await setup('chat', { offline: true, search: '?figure=zhangjuzheng&source=zhangjuzheng%2Fc4' });
+  try {
+    const matReq = t.requests.find(r => String(r.url).includes('materials.json'));
+    // 先等 materials.json 解析前手动发送满 10 轮
+    const input = t.d.querySelector('.ct-text');
+    const send = t.d.querySelector('.ct-send');
+    for (let i = 0; i < 10; i++) {
+      input.value = '第 ' + (i + 1) + ' 问';
+      send.click();
+      await tick();
+    }
+    assert(t.d.querySelector('.ct-input').hidden, '应已达 10 轮上限并隐藏输入区');
+    matReq.resolve({
+      sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并折银', source: '《明史·食货志》' }],
+    });
+    await tick();
+    assert(!t.d.querySelector('.ct-source-ref').hidden, '引用条仍应展示');
+    assert(input.value === '', '满 10 轮时不得写入隐藏输入框草稿');
+  } finally { t.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>

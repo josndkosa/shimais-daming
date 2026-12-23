@@ -1899,3 +1899,45 @@ test('profileUI and quizUI carry complete wrong-retest copy keys in data.js', ()
   assert.ok(data.quizUI.retestBtn.includes('{n}'), 'quizUI.retestBtn must include {n}');
   assert.ok(data.quizUI.retestSummary.includes('{cleared}') && data.quizUI.retestSummary.includes('{remaining}'), 'quizUI.retestSummary placeholders missing');
 });
+
+test('sync code preserves empty quizWrong array when quiz.score exists and omits it on empty progress', () => {
+  const { encodeSyncCode, decodeSyncCode } = loadSyncHelpers();
+  const clearedCode = encodeSyncCode({ quiz: { score: 8, picks: [0] }, quizWrong: [] }, {});
+  const cleared = decodeSyncCode(clearedCode);
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(cleared.progress.quizWrong)), []);
+
+  const emptyCode = encodeSyncCode({}, {});
+  const empty = decodeSyncCode(emptyCode);
+  assert.equal(empty.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(empty.progress)), {});
+
+  const loneEmptyCode = encodeSyncCode({ quizWrong: [] }, {});
+  const loneEmpty = decodeSyncCode(loneEmptyCode);
+  assert.equal(loneEmpty.ok, true);
+  assert.equal(loneEmpty.progress.quizWrong, undefined);
+});
+
+test('sync code preserves qinli.current.sceneIndex equal to scenes.length and rejects scenes.length + 1', () => {
+  const { encodeSyncCode, decodeSyncCode } = loadSyncHelpers();
+  const story = data.qinli.find(s => s.playable);
+  const maxIndex = story.scenes.length;
+  const okCode = encodeSyncCode({
+    qinli: { done: [], current: { storyId: story.id, sceneIndex: maxIndex, prestige: 60, morale: 40 } },
+  }, {});
+  const ok = decodeSyncCode(okCode);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(ok.progress.qinli.current)), {
+    storyId: story.id,
+    sceneIndex: maxIndex,
+    prestige: 60,
+    morale: 40,
+  });
+
+  const badCode = encodeSyncCode({
+    qinli: { done: [], current: { storyId: story.id, sceneIndex: maxIndex + 1, prestige: 60, morale: 40 } },
+  }, {});
+  const bad = decodeSyncCode(badCode);
+  assert.equal(bad.ok, true);
+  assert.equal(bad.progress.qinli, undefined);
+});

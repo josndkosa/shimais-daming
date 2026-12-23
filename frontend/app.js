@@ -150,7 +150,7 @@
         const story = playableMap.get(cur.storyId);
         const sceneCount = Array.isArray(story.scenes) ? story.scenes.length : 0;
         const idx = cur.sceneIndex;
-        if (Number.isInteger(idx) && idx >= 0 && idx < sceneCount) {
+        if (Number.isInteger(idx) && idx >= 0 && idx <= sceneCount) {
           current = {
             storyId: cur.storyId,
             sceneIndex: idx,
@@ -211,7 +211,7 @@
     const validQuizIds = new Set(data.quiz.map((q) => q.id));
     if (Array.isArray(raw.quizWrong)) {
       const wrong = [...new Set(raw.quizWrong.filter((id) => typeof id === "string" && validQuizIds.has(id)))];
-      if (wrong.length) out.quizWrong = wrong;
+      if (wrong.length > 0 || (out.quiz && Number.isInteger(out.quiz.score))) out.quizWrong = wrong;
     }
 
     if (raw.chat && typeof raw.chat === "object" && !Array.isArray(raw.chat) && raw.chat.started === true) {
@@ -2434,10 +2434,17 @@
             list.appendChild(item);
           });
           wrongSec.appendChild(list);
-          const retestBtn = el("button", "cta-button qz-wrong-retest", ui.retestBtn.replace("{n}", String(wrongList.length)));
-          retestBtn.type = "button";
-          retestBtn.addEventListener("click", () => setMode("wrong"));
-          wrongSec.appendChild(retestBtn);
+          const rawWrong = loadProgress().quizWrong;
+          const validQuizIds = new Set(questions.map((q) => q.id));
+          const remainingWrongCount = new Set(
+            Array.isArray(rawWrong) ? rawWrong.filter((id) => typeof id === "string" && validQuizIds.has(id)) : []
+          ).size;
+          if (remainingWrongCount > 0) {
+            const retestBtn = el("button", "cta-button qz-wrong-retest", ui.retestBtn.replace("{n}", String(remainingWrongCount)));
+            retestBtn.type = "button";
+            retestBtn.addEventListener("click", () => setMode("wrong"));
+            wrongSec.appendChild(retestBtn);
+          }
         }
         sec.appendChild(wrongSec);
         const retake = el("button", "cta-button qz-retake", ui.retakeLabel);
@@ -2870,10 +2877,10 @@
       const picks = new Array(questions.length).fill(null);
       let submitted = false;
 
-      const submitBtn = el("button", "cta-button qz-submit qz-retest-submit", ui.retestSubmit);
+      const submitBtn = el("button", "cta-button qz-submit-btn qz-retest-submit", ui.retestSubmit);
       submitBtn.type = "button";
       const submitHint = el("p", "qz-submit-hint");
-      const submitBar = el("div", "qz-submit-bar");
+      const submitBar = el("div", "qz-submit");
       submitBar.append(submitBtn, submitHint);
 
       const resultBox = el("div", "qz-result");
@@ -2890,15 +2897,20 @@
 
       questions.forEach((q, qi) => {
         const card = el("article", "qz-item");
-        card.appendChild(el("p", "qz-num", "Q" + String(qi + 1).padStart(2, "0")));
-        card.appendChild(el("h3", "qz-stem", q.stem));
-        const opts = el("div", "qz-options");
+        const head = el("div", "qz-head");
+        head.appendChild(el("span", "qz-num", String(qi + 1).padStart(2, "0")));
+        head.appendChild(el("span", "qz-dim", data.dimLabels[q.dim]));
+        head.appendChild(el("h3", "qz-stem", q.stem));
+        card.appendChild(head);
+        const opts = el("div", "qz-choices");
+        opts.setAttribute("role", "group");
+        opts.setAttribute("aria-label", q.stem);
         q.options.forEach((opt, i) => {
           const btn = el("button", "qz-choice");
           btn.type = "button";
           btn.dataset.i = String(i);
-          btn.appendChild(el("span", "qz-letter", "ABCD"[i]));
-          btn.appendChild(el("span", "qz-opt-text", opt));
+          btn.appendChild(el("span", "qz-key", "ABCD"[i]));
+          btn.appendChild(el("span", "qz-choice-label", opt));
           const badge = el("span", "qz-badge");
           badge.hidden = true;
           btn.appendChild(badge);
@@ -2913,7 +2925,9 @@
         card.appendChild(opts);
         const explain = el("div", "qz-explain");
         explain.hidden = true;
+        explain.setAttribute("aria-live", "polite");
         explain.appendChild(el("p", "qz-answer-line"));
+        explain.appendChild(el("span", "qz-explain-label", ui.explainLabel));
         explain.appendChild(el("p", "qz-explain-p"));
         appendReview(explain, q);
         card.appendChild(explain);
@@ -3870,7 +3884,7 @@
           source: material.source,
           prefill,
         };
-        if (!session().pending && !text.value.trim()) {
+        if (!session().pending && rounds() < ui.roundsMax && !text.value.trim()) {
           text.value = prefill;
           session().draft = prefill;
         }
