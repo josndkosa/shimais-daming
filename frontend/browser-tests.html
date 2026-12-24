@@ -1408,6 +1408,79 @@ await test('研读笺：含完成线索与判断时正常导出且绝不泄露�
   } finally { t.close(); }
 });
 
+await test('批1回归：qinli-play 非法 sceneIndex 不白屏崩溃（P0-1）', async () => {
+  const t = await setup('qinli-play', {
+    search: '?story=q1402',
+    progress: {
+      qinli: {
+        done: [],
+        current: { storyId: 'q1402', sceneIndex: -3, prestige: 50, morale: 50 },
+      },
+    },
+  });
+  try {
+    assert(t.d.querySelector('.ql-scene'), '非法负值 sceneIndex 应回退第 1 场渲染而不白屏');
+    assert(t.d.querySelectorAll('.ql-choice').length > 0, '回退后应显示选项');
+  } finally { t.close(); }
+});
+
+await test('批1回归：chat.html 忘记人物记忆在只读存储下不清空显示（P1-7）', async () => {
+  const ro = await setup('chat', {
+    chatMem: {
+      zhuyuanzhang: { totalRounds: 3, history: [{ role: 'user', content: '你好' }], lastTopics: ['废丞相'], lastVisit: 1 },
+    },
+  });
+  try {
+    ro.w.localStorage.setItem = () => { throw new Error('quota'); };
+    ro.w.confirm = () => true;
+    const forgetBtn = ro.d.querySelector('.ct-forget-btn');
+    assert(forgetBtn && !forgetBtn.hidden, '应显示忘记按钮');
+    forgetBtn.click();
+    await tick();
+    assert(ro.d.querySelector('.ct-status').textContent.includes('禁止写入'), '写入失败应提示只读错误');
+    assert(!forgetBtn.hidden, '写入失败不应隐藏/清空人物记忆显示');
+  } finally { ro.close(); }
+});
+
+await test('批1回归：错题再测在只读存储下提交不宣称补齐/清空（P1-7）', async () => {
+  const ro = await setup('quiz', {
+    search: '?mode=wrong',
+    failProgressWrites: true,
+    progress: {
+      quiz: { picks: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], score: 2 },
+      quizWrong: ['q1'],
+    },
+  });
+  try {
+    const q1 = ro.w.fixtureData.quiz.find(q => q.id === 'q1');
+    const btns = ro.d.querySelectorAll('.qz-wrong-root .qz-choice');
+    btns[q1.answer].click();
+    ro.d.querySelector('.qz-retest-submit').click();
+    await tick();
+    const resText = ro.d.querySelector('.qz-wrong-root .qz-result').textContent;
+    assert(resText.includes('禁止写入'), '写入失败应给出明确提示');
+    assert(!resText.includes('本次补齐') && !resText.includes('已清空'), '写入失败不得宣称已补齐或已清空');
+  } finally { ro.close(); }
+});
+
+await test('批1回归：profile.html 收到 e.key === null 的 storage 事件时清理弹层并重绘（P1-6, P2-1）', async () => {
+  const t = await setup('profile', {
+    progress: {
+      timeline: { read: ['e1581'] },
+    },
+  });
+  try {
+    t.d.querySelector('.pf-share-open').click();
+    await tick();
+    assert(t.d.querySelector('.pf-share-overlay'), '弹层应打开');
+    t.store.clear();
+    t.w.dispatchEvent(new t.w.StorageEvent('storage', { key: null }));
+    await tick();
+    assert(!t.d.querySelector('.pf-share-overlay'), 'storage(clear) 事件应关闭研读笺弹层');
+    assert(t.d.querySelector('.pf-count').textContent.startsWith('0 /'), '画像页应刷新为空进度');
+  } finally { t.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>
