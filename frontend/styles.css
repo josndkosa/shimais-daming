@@ -2519,16 +2519,12 @@ body[data-page="index"] {
   .car-dot::after,
   .cta-button,
   .entry-block,
-  .tl-event,
   .tl-row,
   .tl-title,
   .tl-node,
   .tl-chev,
   .tl-bar-fill,
   .nav-link,
-  .cw-chapter-banner,
-  .ch-sources-summary::before,
-  .ql-entry-link,
   .side-scroll-thumb {
     transition: none;
   }
@@ -3982,7 +3978,8 @@ a.ql-card {
 @media (prefers-reduced-motion: reduce) {
   .ql-choice,
   .ql-bar-fill,
-  .ql-play-btn {
+  .ql-play-btn,
+  .ql-entry-link {
     transition: none;
   }
 }
@@ -4438,6 +4435,9 @@ a.ql-card {
   .tm-link-note.is-flash,
   .tl-event.tl-linked {
     animation: none;
+  }
+  .tl-event {
+    transition: none;
   }
 }
 
@@ -5384,7 +5384,9 @@ body[data-page="chapter"] .head-title {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ct-source-ref-link {
+  .ct-source-ref-link,
+  .ch-sources-summary::before,
+  .cw-chapter-banner {
     transition: none;
   }
 }

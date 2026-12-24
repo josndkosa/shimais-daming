@@ -2351,18 +2351,76 @@ test('batch 2: territory followEvent clears active manual highlight before switc
   assert.equal(manualEvents[manualEvents.length - 1], null, 'followEvent must call onManual(null)');
 });
 
-test('batch 3: qinli-play resets nav offset, reduced-motion covers specificity & gaps, and disabled buttons have feedback (P1-8, P2-3, P2-4)', () => {
+test('batch 3: qinli-play resets nav offset, reduced-motion covers specificity & cascade order, and disabled buttons have feedback (P1-8, P2-3, P2-4)', () => {
   const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
   assert.match(css, /body\[data-page="qinli-play"\]\s*\{[^}]*--nav-h:\s*0px;[^}]*padding-top:\s*0;/s, 'qinli-play must override --nav-h and padding-top');
 
-  const rmStart = css.indexOf('@media (prefers-reduced-motion: reduce) {\n  .slide,');
-  assert.ok(rmStart >= 0, 'main reduced-motion block missing');
-  const rmBlock = css.slice(rmStart, css.indexOf('\n}\n\n/* ---------- 移动端', rmStart));
-  assert.ok(rmBlock.includes('.dc-result:not([hidden]) .dc-block'), 'reduced-motion must match .dc-result:not([hidden]) .dc-block specificity');
-  assert.ok(rmBlock.includes('.car-dot::after'), 'reduced-motion must include .car-dot::after');
-  for (const sel of ['.cta-button', '.tl-event', '.cw-chapter-banner', '.ch-sources-summary::before', '.ql-entry-link', '.side-scroll-thumb']) {
-    assert.ok(rmBlock.includes(sel), 'reduced-motion missing ' + sel);
+  // Parse top-level blocks so we accurately separate reduced-motion rules from base rules
+  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => ' '.repeat(m.length));
+  const clean = stripComments(css);
+  const rules = [];
+  function parseBlock(start, end, inReduced) {
+    let i = start;
+    while (i < end) {
+      while (i < end && /\s/.test(clean[i])) i++;
+      if (i >= end) break;
+      const brace = clean.indexOf('{', i);
+      if (brace < 0 || brace >= end) break;
+      const prelude = clean.slice(i, brace).trim();
+      let depth = 1;
+      let j = brace + 1;
+      while (j < end && depth > 0) {
+        if (clean[j] === '{') depth++;
+        else if (clean[j] === '}') depth--;
+        j++;
+      }
+      const bodyStart = brace + 1;
+      const bodyEnd = j - 1;
+      if (prelude.startsWith('@media')) {
+        const isRM = inReduced || /prefers-reduced-motion\s*:\s*reduce/.test(prelude);
+        parseBlock(bodyStart, bodyEnd, isRM);
+      } else if (!prelude.startsWith('@')) {
+        const selectors = prelude.split(',').map((s) => s.trim().replace(/\s+/g, ' '));
+        const body = clean.slice(bodyStart, bodyEnd);
+        rules.push({ selectors, body, offset: i, inReduced });
+      }
+      i = j;
+    }
   }
+  parseBlock(0, clean.length, false);
+
+  const checkOverride = (selector, prop, expectedNoneRe) => {
+    const basePropRe = new RegExp(`(?:^|;)\\s*${prop}\\s*:`);
+    const baseOffsets = rules
+      .filter((r) => !r.inReduced && r.selectors.includes(selector) && basePropRe.test(r.body))
+      .map((r) => r.offset);
+    assert.ok(baseOffsets.length > 0, `expected base ${prop}: declaration for ${selector}`);
+    const lastBase = Math.max(...baseOffsets);
+
+    const rmOffsets = rules
+      .filter((r) => r.inReduced && r.selectors.includes(selector) && expectedNoneRe.test(r.body))
+      .map((r) => r.offset);
+    assert.ok(rmOffsets.length > 0, `expected reduced-motion ${prop}: none for ${selector}`);
+    const lastRM = Math.max(...rmOffsets);
+
+    assert.ok(
+      lastRM > lastBase,
+      `reduced-motion ${selector} (${prop}: none at ${lastRM}) must appear after base ${prop}: (${lastBase})`,
+    );
+  };
+
+  for (const sel of [
+    '.car-dot::after',
+    '.cta-button',
+    '.side-scroll-thumb',
+    '.ql-entry-link',
+    '.tl-event',
+    '.ch-sources-summary::before',
+    '.cw-chapter-banner',
+  ]) {
+    checkOverride(sel, 'transition', /(?:^|;)\s*transition\s*:\s*none\b/);
+  }
+  checkOverride('.dc-result:not([hidden]) .dc-block', 'animation', /(?:^|;)\s*animation\s*:\s*none\b/);
 
   assert.match(css, /\.cta-button:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*not-allowed;/s, '.cta-button:disabled style missing');
   assert.ok(css.includes('.ct-chip:hover:not(:disabled)'), '.ct-chip:hover must exclude :disabled');
