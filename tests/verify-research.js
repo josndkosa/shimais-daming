@@ -87,7 +87,7 @@ async function nav(pathname) {
         stored: localStorage.getItem('shimais-daming:progress:v1'),
       };
     })()`);
-    check("profile research: desktop three cards", desktop.count === 3, String(desktop.count));
+    check("profile research: desktop five cards", desktop.count === 5, String(desktop.count));
     check("profile research: desktop three columns", desktop.columns === 3, String(desktop.columns));
     check("profile research: desktop no document overflow", desktop.overflow <= 0, String(desktop.overflow));
     check("profile research: unstarted read-only", desktop.stored === null, String(desktop.stored));
