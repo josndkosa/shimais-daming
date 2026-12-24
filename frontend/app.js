@@ -3030,6 +3030,370 @@
     if (wantedQuestion) requestAnimationFrame(() => document.getElementById(wantedQuestion.id)?.scrollIntoView({ block: "start" }));
   }
 
+  /* ---------- 研读笺：纯本地 Canvas 离线生成与脱敏模型 ---------- */
+
+  function wrapCanvasLines(ctx, text, maxWidth, maxLines) {
+    if (typeof text !== "string" || !maxLines || maxLines <= 0) return [];
+    const cleaned = text.replace(/[\r\n\t\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!cleaned) return [];
+    const chars = Array.from(cleaned);
+    const lines = [];
+    let current = "";
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const next = current + ch;
+      if (current && ctx.measureText(next).width > maxWidth) {
+        lines.push(current);
+        if (lines.length === maxLines) {
+          let last = lines[lines.length - 1];
+          const ellipsis = "…";
+          while (last && ctx.measureText(last + ellipsis).width > maxWidth) {
+            last = Array.from(last).slice(0, -1).join("");
+          }
+          lines[lines.length - 1] = last + ellipsis;
+          return lines;
+        }
+        current = ch === " " ? "" : ch;
+      } else {
+        current = next;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  }
+
+  function buildShareCardModel(progress, chatMem, now = new Date()) {
+    const p = progress && typeof progress === "object" ? progress : {};
+    const m = chatMem && typeof chatMem === "object" ? chatMem : {};
+    const sc = data.profileUI.shareCard;
+    const day = beijingDay(now);
+    const date = String(day.year) + "-" + String(day.month).padStart(2, "0") + "-" + String(day.day).padStart(2, "0");
+
+    const validEvents = new Set(data.timeline.events.map((e) => e.id));
+    const readArr = p.timeline && Array.isArray(p.timeline.read) ? p.timeline.read : [];
+    const timelineDone = new Set(readArr.filter((id) => typeof id === "string" && validEvents.has(id))).size;
+
+    const endingsMap = p.qinliEndings && typeof p.qinliEndings === "object" ? p.qinliEndings : {};
+    let endingsDone = 0;
+    let endingsTotal = 0;
+    data.qinli.forEach((story) => {
+      const list = Array.isArray(story.endings) ? story.endings : [];
+      endingsTotal += list.length;
+      const saved = Array.isArray(endingsMap[story.id]) ? new Set(endingsMap[story.id]) : null;
+      if (saved) {
+        list.forEach((e) => { if (saved.has(e.id)) endingsDone++; });
+      }
+    });
+
+    const quizTotal = data.quiz.length;
+    const quizScore = p.quiz && Number.isInteger(p.quiz.score) && p.quiz.score >= 0 && p.quiz.score <= quizTotal
+      ? p.quiz.score
+      : null;
+
+    let friendCount = 0;
+    let topFriend = null;
+    data.chatFigures.forEach((fig) => {
+      const entry = m[fig.id];
+      const roundsNum = entry && typeof entry === "object" ? Number(entry.totalRounds) : 0;
+      const rounds = Number.isFinite(roundsNum) && roundsNum > 0 ? Math.floor(roundsNum) : 0;
+      if (rounds > 0) {
+        friendCount++;
+        if (!topFriend || rounds > topFriend.rounds) {
+          topFriend = { name: fig.name, rounds, tier: chatTier(rounds) };
+        }
+      }
+    });
+    const friendsText = friendCount > 0 && topFriend
+      ? sc.statFriendsValue
+        .replace("{count}", String(friendCount))
+        .replace("{name}", topFriend.name)
+        .replace("{tier}", topFriend.tier)
+      : sc.statFriendsEmpty;
+
+    const research = normalizeResearch(p.research);
+    let threadModel = null;
+    if (research) {
+      const thread = researchThread(research.activeId);
+      const entry = research.byId[research.activeId];
+      if (thread && entry) {
+        const slots = thread.slots.map((slot) => ({
+          title: slot.title,
+          filled: slot.keys.some((key) => entry.evidence.includes(key)),
+        }));
+        threadModel = {
+          id: thread.id,
+          title: thread.title,
+          question: thread.question,
+          complete: slots.every((s) => s.filled),
+          slots,
+          note: typeof entry.note === "string" ? entry.note : "",
+        };
+      }
+    }
+
+    return {
+      seal: data.hero.seal || "明",
+      subtitle: sc.cardSubtitle,
+      date,
+      filename: "shimais-daming-card-" + date + ".png",
+      thread: threadModel,
+      mainQuestion: data.hero.question,
+      emptyLabel: sc.emptyThreadLabel,
+      emptyNote: sc.emptyThreadNote,
+      noteHeading: sc.noteHeading,
+      timeline: { label: sc.statTimeline, done: timelineDone, total: data.timeline.events.length },
+      endings: { label: sc.statEndings, done: endingsDone, total: endingsTotal },
+      quiz: {
+        label: sc.statQuiz,
+        submitted: quizScore !== null,
+        score: quizScore,
+        total: quizTotal,
+        unsetText: sc.statQuizUnset,
+      },
+      friends: { label: sc.statFriends, count: friendCount, text: friendsText },
+      footer: sc.cardFooter,
+    };
+  }
+
+  function renderShareCardCanvas(model) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("canvas unavailable");
+
+    const dpr = 2;
+    const W = 720;
+    const padX = 48;
+    const innerX = padX + 36;
+    const innerW = W - innerX * 2;
+    const fontSerif = '"Noto Serif SC", "Songti SC", "Source Han Serif SC", "STSong", serif';
+    const fontSans = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif';
+
+    // 先按内容动态测算高度，避免长文本截断或过多留白
+    ctx.font = `400 22px ${fontSerif}`;
+    const questionLines = model.thread
+      ? wrapCanvasLines(ctx, model.thread.question, innerW, 3)
+      : wrapCanvasLines(ctx, model.mainQuestion, innerW, 3);
+    ctx.font = `400 15px ${fontSans}`;
+    const emptyNoteLines = model.thread ? [] : wrapCanvasLines(ctx, model.emptyNote, innerW, 3);
+    ctx.font = `400 18px ${fontSerif}`;
+    const noteLines = model.thread && model.thread.note
+      ? wrapCanvasLines(ctx, model.thread.note, innerW - 36, 9)
+      : [];
+
+    let H = 48 + 36 + 52 + 24 + 34; // outer + inner header
+    if (model.thread) {
+      H += 36 + questionLines.length * 34 + 22;
+      H += model.thread.slots.length * 40 + 18;
+      if (noteLines.length) {
+        H += 22 + 34 + noteLines.length * 30 + 26;
+      }
+    } else {
+      H += 30 + questionLines.length * 36 + 16 + emptyNoteLines.length * 26 + 24;
+    }
+    H += 24 + 178 + 32 + 44 + 36 + 48; // divider + 2x2 stats + footer + outer bottom
+
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.scale(dpr, dpr);
+
+    // 玄黑底纸
+    ctx.fillStyle = "#0c0a09";
+    ctx.fillRect(0, 0, W, H);
+
+    // 炭墨卡片面 + 发丝线外框
+    const cardX = padX;
+    const cardY = 48;
+    const cardW = W - padX * 2;
+    const cardH = H - 96;
+    ctx.fillStyle = "#131211";
+    ctx.fillRect(cardX, cardY, cardW, cardH);
+    ctx.strokeStyle = "rgba(232, 232, 230, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
+
+    // 顶部鎏金细线
+    ctx.fillStyle = "#b08d4f";
+    ctx.fillRect(cardX, cardY, cardW, 2);
+
+    // 页眉：朱红方印「明」 + 副标题 + 北京日期
+    let y = cardY + 36;
+    ctx.fillStyle = "#703329";
+    ctx.fillRect(innerX, y, 42, 42);
+    ctx.strokeStyle = "rgba(176, 141, 79, 0.7)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(innerX + 0.5, y + 0.5, 41, 41);
+    ctx.fillStyle = "#e8e8e6";
+    ctx.font = `700 24px ${fontSerif}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(model.seal, innerX + 21, y + 22);
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = "#b08d4f";
+    ctx.font = `600 18px ${fontSerif}`;
+    ctx.fillText(model.subtitle, innerX + 58, y + 20);
+    ctx.fillStyle = "#a29a8b";
+    ctx.font = `400 13px ${fontSans}`;
+    ctx.fillText(model.date, innerX + 58, y + 39);
+
+    y += 66;
+    ctx.strokeStyle = "rgba(232, 232, 230, 0.14)";
+    ctx.beginPath();
+    ctx.moveTo(innerX, y + 0.5);
+    ctx.lineTo(innerX + innerW, y + 0.5);
+    ctx.stroke();
+    y += 34;
+
+    // 核心研读区
+    if (model.thread) {
+      ctx.fillStyle = "#b08d4f";
+      ctx.font = `700 22px ${fontSerif}`;
+      ctx.fillText(model.thread.title, innerX, y);
+      y += 36;
+
+      ctx.fillStyle = "#e8e8e6";
+      ctx.font = `400 22px ${fontSerif}`;
+      questionLines.forEach((line) => {
+        ctx.fillText(line, innerX, y);
+        y += 34;
+      });
+      y += 14;
+
+      // 三槽证据链
+      model.thread.slots.forEach((slot, idx) => {
+        const cy = y + 12;
+        if (idx < model.thread.slots.length - 1) {
+          ctx.strokeStyle = "rgba(232, 232, 230, 0.16)";
+          ctx.beginPath();
+          ctx.moveTo(innerX + 7.5, cy + 8);
+          ctx.lineTo(innerX + 7.5, cy + 32);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(innerX + 7.5, cy, 6, 0, Math.PI * 2);
+        if (slot.filled) {
+          ctx.fillStyle = "#b08d4f";
+          ctx.fill();
+        } else {
+          ctx.fillStyle = "#131211";
+          ctx.fill();
+          ctx.strokeStyle = "#b08d4f";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+        ctx.fillStyle = slot.filled ? "#e8e8e6" : "#a29a8b";
+        ctx.font = `400 16px ${fontSans}`;
+        ctx.fillText(slot.title, innerX + 26, cy + 5);
+        y += 40;
+      });
+
+      // 个人判断笺注
+      if (noteLines.length) {
+        y += 14;
+        const noteH = 36 + noteLines.length * 30 + 22;
+        ctx.fillStyle = "rgba(232, 232, 230, 0.03)";
+        ctx.fillRect(innerX, y, innerW, noteH);
+        ctx.strokeStyle = "rgba(232, 232, 230, 0.14)";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(innerX + 0.5, y + 0.5, innerW - 1, noteH - 1);
+        ctx.fillStyle = "#b08d4f";
+        ctx.fillRect(innerX, y, 2, noteH);
+
+        ctx.font = `600 13px ${fontSans}`;
+        ctx.fillText(model.noteHeading, innerX + 18, y + 24);
+        ctx.fillStyle = "rgba(232, 232, 230, 0.9)";
+        ctx.font = `400 18px ${fontSerif}`;
+        let ny = y + 54;
+        noteLines.forEach((line) => {
+          ctx.fillText(line, innerX + 18, ny);
+          ny += 30;
+        });
+        y += noteH + 14;
+      }
+    } else {
+      ctx.fillStyle = "#b08d4f";
+      ctx.font = `600 13px ${fontSans}`;
+      ctx.fillText(model.emptyLabel, innerX, y);
+      y += 30;
+
+      ctx.fillStyle = "#e8e8e6";
+      ctx.font = `700 24px ${fontSerif}`;
+      questionLines.forEach((line) => {
+        ctx.fillText(line, innerX, y);
+        y += 36;
+      });
+      y += 10;
+
+      ctx.fillStyle = "#a29a8b";
+      ctx.font = `400 15px ${fontSans}`;
+      emptyNoteLines.forEach((line) => {
+        ctx.fillText(line, innerX, y);
+        y += 26;
+      });
+      y += 16;
+    }
+
+    // 摘要分隔线
+    y += 16;
+    ctx.strokeStyle = "rgba(232, 232, 230, 0.14)";
+    ctx.beginPath();
+    ctx.moveTo(innerX, y + 0.5);
+    ctx.lineTo(innerX + innerW, y + 0.5);
+    ctx.stroke();
+    y += 26;
+
+    // 2×2 客观数字摘要
+    const stats = [
+      { label: model.timeline.label, value: model.timeline.done + " / " + model.timeline.total },
+      { label: model.endings.label, value: model.endings.done + " / " + model.endings.total },
+      {
+        label: model.quiz.label,
+        value: model.quiz.submitted ? model.quiz.score + " / " + model.quiz.total : model.quiz.unsetText,
+      },
+      { label: model.friends.label, value: model.friends.text, compact: true },
+    ];
+    const gap = 14;
+    const cellW = (innerW - gap) / 2;
+    const cellH = 76;
+    stats.forEach((st, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = innerX + col * (cellW + gap);
+      const cy = y + row * (cellH + gap);
+      ctx.fillStyle = "rgba(232, 232, 230, 0.025)";
+      ctx.fillRect(cx, cy, cellW, cellH);
+      ctx.strokeStyle = "rgba(232, 232, 230, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx + 0.5, cy + 0.5, cellW - 1, cellH - 1);
+
+      ctx.fillStyle = "#a29a8b";
+      ctx.font = `400 13px ${fontSans}`;
+      ctx.fillText(st.label, cx + 16, cy + 25);
+
+      ctx.fillStyle = "#e8e8e6";
+      ctx.font = st.compact ? `600 15px ${fontSans}` : `700 22px ${fontSerif}`;
+      const valLines = wrapCanvasLines(ctx, st.value, cellW - 32, 1);
+      ctx.fillText(valLines[0] || "", cx + 16, cy + 56);
+    });
+
+    // 页脚落款
+    const footY = cardY + cardH - 28;
+    ctx.strokeStyle = "rgba(232, 232, 230, 0.12)";
+    ctx.beginPath();
+    ctx.moveTo(innerX, footY - 22.5);
+    ctx.lineTo(innerX + innerW, footY - 22.5);
+    ctx.stroke();
+
+    ctx.fillStyle = "#a29a8b";
+    ctx.font = `400 12px ${fontSans}`;
+    ctx.textAlign = "center";
+    ctx.fillText(model.footer, W / 2, footY);
+    ctx.textAlign = "left";
+
+    return canvas;
+  }
+
   /* ---------- 研读画像（只读汇总） ---------- */
 
   function renderProfile() {
@@ -3426,6 +3790,105 @@
         }
         box.appendChild(recSec);
       }
+
+      const shareUi = ui.shareCard;
+      const shareSec = el("section", "pf-share");
+      shareSec.appendChild(el("h2", "section-title", shareUi.title));
+      shareSec.appendChild(el("p", "pf-sync-note", shareUi.note));
+      const shareActions = el("div", "pf-share-entry-actions");
+      const shareOpenBtn = el("button", "pf-sync-btn pf-sync-btn-primary pf-share-open", shareUi.generateBtn);
+      shareOpenBtn.type = "button";
+      shareActions.appendChild(shareOpenBtn);
+      const shareStatus = el("p", "pf-share-status");
+      shareStatus.setAttribute("role", "status");
+      shareStatus.setAttribute("aria-live", "polite");
+      shareSec.append(shareActions, shareStatus);
+
+      shareOpenBtn.addEventListener("click", () => {
+        shareStatus.textContent = "";
+        shareStatus.classList.remove("is-error");
+        let canvas;
+        let dataUrl;
+        let model;
+        try {
+          model = buildShareCardModel(loadProgress(), loadChatMem(), new Date());
+          canvas = renderShareCardCanvas(model);
+          dataUrl = canvas.toDataURL("image/png");
+          if (!dataUrl || !dataUrl.startsWith("data:image/png;base64,")) {
+            throw new Error("invalid png");
+          }
+        } catch {
+          shareStatus.textContent = shareUi.exportFail;
+          shareStatus.classList.add("is-error");
+          return;
+        }
+
+        const existing = document.querySelector(".pf-share-overlay");
+        if (existing) existing.remove();
+
+        const overlay = el("div", "pf-share-overlay");
+        overlay.setAttribute("role", "dialog");
+        overlay.setAttribute("aria-modal", "true");
+        overlay.setAttribute("aria-labelledby", "pf-share-preview-title");
+
+        const dialog = el("div", "pf-share-dialog");
+        const head = el("div", "pf-share-head");
+        const title = el("h3", "pf-share-title", shareUi.previewTitle);
+        title.id = "pf-share-preview-title";
+        const closeBtn = el("button", "pf-sync-btn pf-share-close", shareUi.closeBtn);
+        closeBtn.type = "button";
+        head.append(title, closeBtn);
+
+        const frame = el("div", "pf-share-frame");
+        canvas.className = "pf-share-canvas";
+        canvas.setAttribute("aria-label", model.subtitle + " " + model.date);
+        frame.appendChild(canvas);
+
+        const footer = el("div", "pf-share-actions");
+        const downloadLink = el("a", "pf-sync-btn pf-sync-btn-primary pf-share-download", shareUi.downloadBtn);
+        downloadLink.href = dataUrl;
+        downloadLink.download = model.filename;
+        let objectUrl = null;
+        if (typeof canvas.toBlob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+          canvas.toBlob((blob) => {
+            if (!blob || !overlay.isConnected) return;
+            objectUrl = URL.createObjectURL(blob);
+            downloadLink.href = objectUrl;
+          }, "image/png");
+        }
+        const closeFooterBtn = el("button", "pf-sync-btn", shareUi.closeBtn);
+        closeFooterBtn.type = "button";
+        footer.append(downloadLink, closeFooterBtn);
+
+        dialog.append(head, frame, footer);
+        overlay.appendChild(dialog);
+
+        const closeOverlay = () => {
+          document.removeEventListener("keydown", onKey);
+          overlay.remove();
+          if (objectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+            URL.revokeObjectURL(objectUrl);
+            objectUrl = null;
+          }
+          if (shareOpenBtn.isConnected) shareOpenBtn.focus();
+        };
+        const onKey = (ev) => {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            closeOverlay();
+          }
+        };
+        overlay.addEventListener("click", (ev) => {
+          if (ev.target === overlay) closeOverlay();
+        });
+        closeBtn.addEventListener("click", closeOverlay);
+        closeFooterBtn.addEventListener("click", closeOverlay);
+        document.addEventListener("keydown", onKey);
+        document.body.appendChild(overlay);
+        closeBtn.focus();
+      });
+
+      box.appendChild(shareSec);
 
       const syncUi = ui.sync;
       const syncSec = el("section", "pf-sync");

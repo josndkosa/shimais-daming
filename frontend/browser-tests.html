@@ -1347,6 +1347,67 @@ await test('我的一句判断：同步码往返还原 note，只读存储写入
   } finally { ro.close(); }
 });
 
+await test('研读笺：空进度只读生成有效 PNG 预览，支持 Escape 关闭与焦点恢复', async () => {
+  const t = await setup('profile');
+  try {
+    const shareSec = t.d.querySelector('.pf-share');
+    const syncSec = t.d.querySelector('.pf-sync');
+    assert(shareSec, '画像页缺少研读笺入口');
+    assert(shareSec.compareDocumentPosition(syncSec) & Node.DOCUMENT_POSITION_FOLLOWING, '研读笺入口应位于研读同步码上方');
+    const trigger = shareSec.querySelector('.pf-share-open');
+    trigger.focus();
+    trigger.click();
+    await tick();
+    const dialog = t.d.querySelector('.pf-share-overlay[role="dialog"]');
+    assert(dialog && !dialog.hidden, '点击生成研读笺后未打开预览层');
+    const canvas = dialog.querySelector('canvas.pf-share-canvas');
+    assert(canvas && canvas.width > 0 && canvas.height > 0, '研读笺 canvas 尺寸无效');
+    const dataUrl = canvas.toDataURL('image/png');
+    assert(dataUrl.startsWith('data:image/png;base64,') && dataUrl.length > 1000, '未能导出有效 PNG');
+    const dl = dialog.querySelector('.pf-share-download');
+    assert(dl && /^shimais-daming-card-\d{4}-\d{2}-\d{2}\.png$/.test(dl.getAttribute('download') || ''), '下载文件名格式错误');
+    assert(t.store.size === 0, '生成与预览研读笺不得写入 localStorage');
+
+    // Escape 关闭并恢复焦点
+    t.d.dispatchEvent(new t.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await tick();
+    assert(!t.d.querySelector('.pf-share-overlay'), '按 Escape 后未关闭预览层');
+    assert(t.d.activeElement === trigger, '关闭预览层后未恢复焦点到触发按钮');
+  } finally { t.close(); }
+});
+
+await test('研读笺：含完成线索与判断时正常导出且绝不泄露敏感对话内容到 DOM', async () => {
+  const t = await setup('profile', {
+    progress: {
+      timeline: { read: ['e1581'] },
+      research: {
+        activeId: 'yitiaobian',
+        byId: { yitiaobian: { evidence: ['event:e1581', 'card:i3', 'story:q1581'], updatedAt: 1, note: '白银流入既方便赋役也带来风险。' } },
+      },
+    },
+    chatMem: {
+      zhuyuanzhang: {
+        totalRounds: 6,
+        history: [{ role: 'user', content: 'PRIVATE_CHAT_BODY_999' }],
+        lastTopics: ['PRIVATE_TOPIC_888'],
+        lastVisit: 123,
+      },
+    },
+  });
+  try {
+    t.d.querySelector('.pf-share-open').click();
+    await tick();
+    const dialog = t.d.querySelector('.pf-share-overlay');
+    assert(dialog, '预览层未打开');
+    assert(!dialog.outerHTML.includes('PRIVATE_CHAT_BODY_999'), '聊天正文泄露到了预览 DOM');
+    assert(!dialog.outerHTML.includes('PRIVATE_TOPIC_888'), '聊天话题泄露到了预览 DOM');
+    // 点击遮罩关闭
+    dialog.dispatchEvent(new t.w.MouseEvent('click', { bubbles: true }));
+    await tick();
+    assert(!t.d.querySelector('.pf-share-overlay'), '点击遮罩未关闭预览层');
+  } finally { t.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>
