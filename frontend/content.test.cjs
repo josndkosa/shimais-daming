@@ -149,7 +149,7 @@ async function searchPage(sourceId, response) {
     location: { search: '?source=' + encodeURIComponent(sourceId) },
     document: { createTextNode: text => new Node('#text', '', text) },
     el: (tag, cls, text) => new Node(tag, cls, text),
-    renderPageHead: () => new Node('header'), buildTopicPath: () => new Node('section', 'topic-path'), researchMarkerKey: () => null,
+    renderPageHead: () => new Node('header'), buildTopicPath: () => new Node('section', 'topic-path'), researchMarkerKey: () => null, recordThreadEvidence: () => {},
     fetch: async url => { requests.push(url); if (response instanceof Error) throw response; return { ok: true, json: async () => response }; },
   });
   vm.runInContext(code + '\nrenderSearch();', ctx);
@@ -1733,6 +1733,7 @@ function loadSyncHelpers() {
   const lastReadSlice = source.slice(source.indexOf('  function resolveLastRead('), source.indexOf('  function markLastRead('));
   const ctx = vm.createContext({
     data,
+    isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
     TextEncoder,
     TextDecoder,
     btoa,
@@ -2258,4 +2259,94 @@ test('batch 1: formal quiz retake clears quizWrong (P1-3)', () => {
   assert.equal(progress.quizWrong.length, 2);
   walk(formalRoot, 'qz-retake')[0].click();
   assert.equal(progress.quizWrong, undefined, 'retake must delete quizWrong');
+});
+
+test('batch 2: decisions scenarios carry id and scroll matching hash (P1-1)', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const code = source.slice(source.indexOf('  function decisionState()'), source.indexOf('  /* ---------- 亲历'));
+  const app = new Node('main');
+  const scrolled = [];
+  const ctx = vm.createContext({
+    data, app, currentModule: { title: '决策模式' },
+    isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    loadProgress: () => ({}), updateProgress: () => true, recordThreadEvidence() {},
+    el: (tag, cls, text) => {
+      const n = new Node(tag, cls, text);
+      n.scrollIntoView = (opts) => scrolled.push({ id: n.id, opts });
+      return n;
+    },
+    renderPageHead: () => new Node('header'),
+    location: { hash: '#d1449' },
+    requestAnimationFrame: f => f(),
+    reducedMotion: { matches: true }, window: { addEventListener() {} },
+  });
+  vm.runInContext(code + '\nrenderDecisions();', ctx);
+  const scenarios = walk(app, 'dc-scenario');
+  assert.deepEqual(Array.from(scenarios, n => n.id), Array.from(data.decisions, sc => sc.id));
+  assert.equal(scrolled.length, 1);
+  assert.equal(scrolled[0].id, 'd1449');
+});
+
+test('batch 2: sanitizeSyncProgress keeps valid cards.viewed and researchFootprintCount counts viewed cards and chatmem (P1-2)', () => {
+  const { encodeSyncCode, decodeSyncCode } = loadSyncHelpers();
+  const validCard = data.cards[0].id;
+  const decoded = decodeSyncCode(encodeSyncCode({
+    cards: { opened: false, viewed: [validCard, validCard, 'invalid-card', 123], extra: 1 },
+  }, {}));
+  assert.equal(decoded.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(decoded.progress.cards)), { opened: true, viewed: [validCard] });
+
+  const invalid = decodeSyncCode(encodeSyncCode({ cards: { opened: 'yes', extra: 1 } }, {}));
+  assert.equal(invalid.progress.cards, undefined);
+
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const fnCode = source.slice(source.indexOf('  function researchFootprintCount('), source.indexOf('  function activeResearch('));
+  const ctx = vm.createContext({
+    data,
+    isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    loadProgress: () => ({
+      timeline: { read: ['e1644'] },
+      qinli: { done: ['q1644'] },
+      cards: { opened: true, viewed: ['p6'] },
+    }),
+    loadChatMem: () => ({}),
+  });
+  vm.runInContext(fnCode, ctx);
+  const chongzhen = data.researchThreads.find(t => t.id === 'chongzhen');
+  assert.equal(ctx.researchFootprintCount(chongzhen), 3, 'viewed card p6 must count toward chongzhen footprint');
+
+  const ctx2 = vm.createContext({
+    data,
+    isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    loadProgress: () => ({
+      timeline: { read: ['e1644'] },
+      qinli: { done: ['q1644'] },
+    }),
+    loadChatMem: () => ({ chongzhen: { totalRounds: 2 } }),
+  });
+  vm.runInContext(fnCode, ctx2);
+  assert.equal(ctx2.researchFootprintCount(chongzhen), 3, 'chatmem figure with totalRounds>0 must count toward footprint');
+});
+
+test('batch 2: territory followEvent clears active manual highlight before switching period (P2-6)', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const geo = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(root, 'territory-map.js'), 'utf8') + '\nthis.geometry = TERRITORY_GEOMETRY;', geo);
+  const code = source.slice(source.indexOf('  function renderTerritory()'), source.indexOf('  function renderTimeline()'));
+  const manualEvents = [];
+  const ctx = vm.createContext({
+    data,
+    TERRITORY_GEOMETRY: geo.geometry,
+    el: (tag, cls, text) => new Node(tag, cls, text),
+    document: { createElementNS: (ns, tag) => new Node(tag) },
+  });
+  vm.runInContext(code + '\nthis.section = renderTerritory();', ctx);
+  const link = ctx.section.territoryLink;
+  link.onManual = (state) => manualEvents.push(state ? state.id : null);
+  const firstBtn = walk(ctx.section, 'tm-state')[0];
+  firstBtn.click();
+  assert.ok(link.highlightId, 'manual click should set highlightId');
+  link.followEvent(1644);
+  assert.equal(link.highlightId, null, 'followEvent must clear manual highlightId');
+  assert.equal(manualEvents[manualEvents.length - 1], null, 'followEvent must call onManual(null)');
 });
