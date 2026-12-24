@@ -2350,3 +2350,21 @@ test('batch 2: territory followEvent clears active manual highlight before switc
   assert.equal(link.highlightId, null, 'followEvent must clear manual highlightId');
   assert.equal(manualEvents[manualEvents.length - 1], null, 'followEvent must call onManual(null)');
 });
+
+test('batch 3: qinli-play resets nav offset, reduced-motion covers specificity & gaps, and disabled buttons have feedback (P1-8, P2-3, P2-4)', () => {
+  const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  assert.match(css, /body\[data-page="qinli-play"\]\s*\{[^}]*--nav-h:\s*0px;[^}]*padding-top:\s*0;/s, 'qinli-play must override --nav-h and padding-top');
+
+  const rmStart = css.indexOf('@media (prefers-reduced-motion: reduce) {\n  .slide,');
+  assert.ok(rmStart >= 0, 'main reduced-motion block missing');
+  const rmBlock = css.slice(rmStart, css.indexOf('\n}\n\n/* ---------- 移动端', rmStart));
+  assert.ok(rmBlock.includes('.dc-result:not([hidden]) .dc-block'), 'reduced-motion must match .dc-result:not([hidden]) .dc-block specificity');
+  assert.ok(rmBlock.includes('.car-dot::after'), 'reduced-motion must include .car-dot::after');
+  for (const sel of ['.cta-button', '.tl-event', '.cw-chapter-banner', '.ch-sources-summary::before', '.ql-entry-link', '.side-scroll-thumb']) {
+    assert.ok(rmBlock.includes(sel), 'reduced-motion missing ' + sel);
+  }
+
+  assert.match(css, /\.cta-button:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*not-allowed;/s, '.cta-button:disabled style missing');
+  assert.ok(css.includes('.ct-chip:hover:not(:disabled)'), '.ct-chip:hover must exclude :disabled');
+  assert.match(css, /\.ct-chip:disabled\s*\{[^}]*opacity:\s*0\.45;[^}]*cursor:\s*not-allowed;/s, '.ct-chip:disabled style missing');
+});

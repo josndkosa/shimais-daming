@@ -138,7 +138,10 @@ export function createApi(deps = {}) {
         body: JSON.stringify({ model: DEEPSEEK_MODEL, messages, temperature, max_tokens: maxTokens }),
         signal: controller.signal,
       });
-      if (resp.status !== 200) throw new UpstreamError("对话服务暂时不可用（上游错误），请稍后再试。");
+      if (resp.status !== 200) {
+        await resp.body?.cancel().catch(() => {});
+        throw new UpstreamError("对话服务暂时不可用（上游错误），请稍后再试。");
+      }
       if (!resp.body) throw new UpstreamError("模型服务返回格式异常，请稍后再试。");
       reader = resp.body.getReader();
       const chunks = [];
@@ -161,7 +164,7 @@ export function createApi(deps = {}) {
       }
       let payload;
       try {
-        payload = JSON.parse(new TextDecoder().decode(bytes));
+        payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
       } catch {
         throw new UpstreamError("模型服务返回格式异常，请稍后再试。");
       }
@@ -286,7 +289,7 @@ export function createApi(deps = {}) {
     if (!body.ok) return errorResponse(413, "request_too_large", "请求体不能超过 128 KiB，请缩短内容后重试。");
     let payload;
     try {
-      payload = JSON.parse(new TextDecoder().decode(body.bytes));
+      payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body.bytes));
     } catch {
       return errorResponse(422, "validation_error", "请求格式不正确，请检查必填字段、消息角色与内容类型。");
     }
@@ -418,7 +421,9 @@ export function createApi(deps = {}) {
 
   function corsHeaders(req) {
     const origin = req.headers.get("origin");
-    return origin && LOCAL_ORIGINS.includes(origin) ? { "access-control-allow-origin": origin } : {};
+    return origin && LOCAL_ORIGINS.includes(origin)
+      ? { "access-control-allow-origin": origin, "access-control-expose-headers": "Retry-After" }
+      : {};
   }
 
   function withCors(req, resp) {
@@ -446,7 +451,6 @@ export function createApi(deps = {}) {
       if (headers["access-control-allow-origin"]) {
         headers["access-control-allow-methods"] = "GET, POST";
         headers["access-control-allow-headers"] = "Content-Type";
-        headers["access-control-expose-headers"] = "Retry-After";
       }
       return new Response("OK", { status: 200, headers });
     }

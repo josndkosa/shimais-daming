@@ -1597,6 +1597,27 @@ await test('批2回归：时间线筛选疆域后展开其他时段事件会清�
   } finally { t.close(); }
 });
 
+await test('批3回归：chat 输入框与 relations 弹窗具备无障碍标签（P2-7）', async () => {
+  const ct = await setup('chat');
+  try {
+    const label = ct.d.querySelector('textarea.ct-text')?.getAttribute('aria-label') || '';
+    assert(label.trim().length > 0, 'chat textarea 缺少 aria-label');
+  } finally { ct.close(); }
+
+  const rl = await setup('relations');
+  try {
+    const bar = rl.d.querySelector('.rl-bar');
+    assert(bar, 'relations 缺少人物条');
+    bar.click();
+    await tick();
+    const dialog = rl.d.querySelector('.rl-card[role="dialog"]');
+    const title = rl.d.querySelector('.rl-card-name');
+    assert(dialog && title, 'relations 弹窗或标题缺失');
+    assert(title.id === 'rl-card-title', 'relations 弹窗标题缺少 id="rl-card-title"');
+    assert(dialog.getAttribute('aria-labelledby') === 'rl-card-title', 'relations 弹窗缺少 aria-labelledby="rl-card-title"');
+  } finally { rl.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>

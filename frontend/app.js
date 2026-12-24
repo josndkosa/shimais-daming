@@ -4205,6 +4205,7 @@
     const text = el("textarea", "ct-text");
     text.rows = 2;
     text.placeholder = ui.inputPlaceholder;
+    text.setAttribute("aria-label", ui.askLabel || ui.inputPlaceholder);
     const sendBtn = el("button", "cta-button ct-send", ui.send);
     sendBtn.type = "button";
     inputArea.append(text, sendBtn);
@@ -4697,6 +4698,7 @@
     const dialog = el("div", "rl-card");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", "rl-card-title");
     const closeBtn = el("button", "rl-close", ui.close);
     closeBtn.type = "button";
     overlay.appendChild(dialog);
@@ -4718,7 +4720,9 @@
     function openCard(kind, p, bar) {
       lastBar = bar;
       dialog.replaceChildren(closeBtn);
-      dialog.appendChild(el("h3", "rl-card-name", kind === "emperor" && p.fullName ? p.name + "（" + p.fullName + "）" : p.name));
+      const cardTitle = el("h3", "rl-card-name", kind === "emperor" && p.fullName ? p.name + "（" + p.fullName + "）" : p.name);
+      cardTitle.id = "rl-card-title";
+      dialog.appendChild(cardTitle);
       const rows = [];
       if (kind === "emperor") {
         rows.push([ui.cardLabels.era, p.era]);
