@@ -523,13 +523,28 @@ test('territory labels contain exactly one Hami garrison label bound to guanxi',
   assert.equal(labels.length, 1);
   assert.equal(labels[0].overlay, 'guanxi');
 });
-test('research threads define three canonical IDs, exact questions, three slots and valid destinations', () => {
-  assert.deepEqual(Array.from(data.researchThreads, t => t.id), ['yitiaobian', 'tumubao', 'chongzhen']);
-  assert.deepEqual(Array.from(data.researchThreads, t => t.title), ['一条鞭法：从赋役合并到农户成本', '土木堡与北京保卫战', '崇祯']);
+test('research threads define five canonical IDs, exact questions, three slots and valid destinations', () => {
+  assert.deepEqual(Array.from(data.researchThreads, t => t.id), ['yitiaobian', 'tumubao', 'chongzhen', 'feixiang', 'shoufu']);
+  assert.deepEqual(Array.from(data.researchThreads, t => t.title), [
+    '一条鞭法：从赋役合并到农户成本',
+    '土木堡与北京保卫战',
+    '崇祯',
+    '废丞相与中枢失衡',
+    '首辅、司礼监与清流',
+  ]);
+  assert.deepEqual(Array.from(data.researchThreads, t => t.shortTitle), [
+    '一条鞭法',
+    '土木堡',
+    '崇祯',
+    '废丞相',
+    '首辅与司礼监',
+  ]);
   assert.deepEqual(Array.from(data.researchThreads, t => t.question), [
     '一条鞭法把赋役并成白银，为什么农户的实际负担反而可能更重？',
     '大军在土木堡覆没之后，北京凭什么守住了？',
     '崇祯勤政十七年，为什么还是没能挽回大明的颓势？',
+    '朱元璋废除丞相之后，为什么皇帝本人反而被卷进了最繁琐的政务里？',
+    '内阁没有法定的宰相名分，首辅、司礼监与清流如何在皇权下互相牵制？',
   ]);
   for (const thread of data.researchThreads) {
     assert.equal(thread.slots.length, 3);
@@ -553,10 +568,22 @@ test('research threads define three canonical IDs, exact questions, three slots 
     ['story:q1644'],
     ['chat:chongzhen', 'card:p6', 'chapter:chongzhen'],
   ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.researchThreads[3].slots.map(s => s.keys))), [
+    ['event:e1380'],
+    ['decision:d1380', 'card:i1', 'card:i2', 'chapter:hongwu'],
+    ['story:q1380', 'chat:zhuyuanzhang'],
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.researchThreads[4].slots.map(s => s.keys))), [
+    ['event:e1566', 'event:e1435'],
+    ['card:i1', 'card:i4', 'chapter:jiajing', 'chat:hairui'],
+    ['story:q1548'],
+  ]);
   assert.deepEqual(Array.from(data.researchThreads.flatMap(t => t.slots.map(s => s.title))), [
     '一条鞭法推行全国', '一条鞭法与白银财政', '万历九年 · 清丈',
     '土木之变', '守不守北京', '正统十四年 · 京师',
     '甲申之变，煤山', '崇祯十七年 · 煤山前夜', '崇祯',
+    '胡惟庸案，废丞相', '废不废丞相', '洪武十三年 · 诏狱',
+    '海瑞上《治安疏》', '内阁与司礼监', '嘉靖二十七年 · 首辅之局',
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(data.researchUI)), {
     title: '研读线索', related: '相关足迹', start: '开始追索', continue: '继续研读线索',
@@ -1940,4 +1967,24 @@ test('sync code preserves qinli.current.sceneIndex equal to scenes.length and re
   const bad = decodeSyncCode(badCode);
   assert.equal(bad.ok, true);
   assert.equal(bad.progress.qinli, undefined);
+});
+
+test('sync code roundtrips feixiang and shoufu research threads and filters unknown keys', () => {
+  const { encodeSyncCode, decodeSyncCode } = loadSyncHelpers();
+  const research = {
+    activeId: 'shoufu',
+    byId: {
+      feixiang: { evidence: ['event:e1380', 'decision:d1380', 'chat:zhuyuanzhang', 'chat:evil'], updatedAt: 100 },
+      shoufu: { evidence: ['event:e1566', 'chat:hairui', 'story:q1548', 'event:bad'], updatedAt: 200 },
+    },
+  };
+  const decoded = decodeSyncCode(encodeSyncCode({ research }, {}));
+  assert.equal(decoded.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(decoded.progress.research)), {
+    activeId: 'shoufu',
+    byId: {
+      feixiang: { evidence: ['event:e1380', 'decision:d1380', 'chat:zhuyuanzhang'], updatedAt: 100 },
+      shoufu: { evidence: ['event:e1566', 'chat:hairui', 'story:q1548'], updatedAt: 200 },
+    },
+  });
 });

@@ -660,6 +660,28 @@ const SITE_DATA = {
         { title: "崇祯", keys: ["chat:chongzhen", "card:p6", "chapter:chongzhen"], href: "chat.html?figure=chongzhen" },
       ],
     },
+    {
+      id: "feixiang",
+      title: "废丞相与中枢失衡",
+      question: "朱元璋废除丞相之后，为什么皇帝本人反而被卷进了最繁琐的政务里？",
+      shortTitle: "废丞相",
+      slots: [
+        { title: "胡惟庸案，废丞相", keys: ["event:e1380"], href: "timeline.html?event=e1380" },
+        { title: "废不废丞相", keys: ["decision:d1380", "card:i1", "card:i2", "chapter:hongwu"], href: "decisions.html#d1380" },
+        { title: "洪武十三年 · 诏狱", keys: ["story:q1380", "chat:zhuyuanzhang"], href: "qinli-play.html?story=q1380" },
+      ],
+    },
+    {
+      id: "shoufu",
+      title: "首辅、司礼监与清流",
+      question: "内阁没有法定的宰相名分，首辅、司礼监与清流如何在皇权下互相牵制？",
+      shortTitle: "首辅与司礼监",
+      slots: [
+        { title: "海瑞上《治安疏》", keys: ["event:e1566", "event:e1435"], href: "timeline.html?event=e1566" },
+        { title: "内阁与司礼监", keys: ["card:i1", "card:i4", "chapter:jiajing", "chat:hairui"], href: "cards.html?card=i1" },
+        { title: "嘉靖二十七年 · 首辅之局", keys: ["story:q1548"], href: "qinli-play.html?story=q1548" },
+      ],
+    },
   ],
   researchUI: {
     title: "研读线索",

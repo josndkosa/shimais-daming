@@ -600,7 +600,7 @@ await test('研读线索：专题题完整提交后取证，未提交不取证',
 await test('研读线索：画像未开始只读，显式开始后创建空证据链', async () => {
   const t = await setup('profile');
   try {
-    assert(t.d.querySelectorAll('.research-card').length === 3, '未开始应显示三张卡');
+    assert(t.d.querySelectorAll('.research-card').length === 5, '未开始应显示五张卡');
     assert(t.store.size === 0, '未开始线索写入了存储');
     assert(t.d.querySelector('.research-footprint').textContent.includes('相关足迹'), '线索卡缺少相关足迹');
     assert(t.d.querySelector('.research-question').textContent === '一条鞭法把赋役并成白银，为什么农户的实际负担反而可能更重？', '线索卡缺少定版问题');
@@ -638,7 +638,7 @@ await test('研读线索：损坏数据按未开始渲染且不白屏不写入',
   for (const research of [null, [], { activeId: 'missing', byId: 'broken' }, { activeId: 'yitiaobian', byId: { yitiaobian: 'broken' } }]) {
     const t = await setup('profile', { progress: { research } });
     try {
-      assert(t.d.querySelectorAll('.research-card').length === 3, '损坏数据未按未开始渲染');
+      assert(t.d.querySelectorAll('.research-card').length === 5, '损坏数据未按未开始渲染');
       assert(t.d.querySelector('.pf-content'), '损坏数据导致画像白屏');
       assert(t.store.get('shimais-daming:progress:v1') === JSON.stringify({ research }), '只读渲染改写了损坏数据');
     } finally { t.close(); }
@@ -663,7 +663,7 @@ await test('研读线索：开始写入失败不显示假保存', async () => {
     t.d.querySelector('.research-start').click();
     await tick();
     assert(t.store.size === 0, '写入失败仍留下假存档');
-    assert(t.d.querySelectorAll('.research-card').length === 3, '写入失败仍伪装成已开始');
+    assert(t.d.querySelectorAll('.research-card').length === 5, '写入失败仍伪装成已开始');
     assert(!t.d.querySelector('.research-echo'), '写入失败显示已记录回声');
   } finally { t.close(); }
 });
@@ -1144,6 +1144,84 @@ await test('P0-2 边界：目标人物本轮已满 10 轮时携带合法 source 
     assert(!t.d.querySelector('.ct-source-ref').hidden, '引用条仍应展示');
     assert(input.value === '', '满 10 轮时不得写入隐藏输入框草稿');
   } finally { t.close(); }
+});
+
+await test('研读线索扩展：feixiang 取证（决策、亲历、朱元璋仅在线成功记且离线回退不记）', async () => {
+  const dc = await setup('decision', { progress: researchFixture('feixiang') });
+  try {
+    dc.d.querySelector('.dc-scenario[data-id="d1380"] .dc-choice').click();
+    await tick();
+    const p = JSON.parse(dc.store.get('shimais-daming:progress:v1'));
+    assert(p.research.byId.feixiang.evidence.includes('decision:d1380'), 'decision:d1380 未记录');
+    assert(dc.d.querySelector('.research-echo')?.textContent.includes('废丞相'), '缺少 feixiang 回声提示');
+  } finally { dc.close(); }
+
+  const ql = await setup('qinli-play', { search: '?story=q1380', progress: researchFixture('feixiang') });
+  try {
+    for (let i = 0; i < 30 && !ql.d.querySelector('.ql-ending'); i++) {
+      const choice = ql.d.querySelector('.ql-choice:not(:disabled)');
+      if (choice) choice.click();
+      else ql.d.querySelector('.ql-next:not([hidden])')?.click();
+      await tick();
+    }
+    assert(ql.d.querySelector('.ql-ending'), 'q1380 亲历未通关');
+    const p = JSON.parse(ql.store.get('shimais-daming:progress:v1'));
+    assert(p.research.byId.feixiang.evidence.includes('story:q1380'), 'story:q1380 未记录');
+    assert(ql.d.querySelector('.research-echo')?.textContent.includes('废丞相'), '亲历缺少 feixiang 回声提示');
+  } finally { ql.close(); }
+
+  const online = await setup('chat', { search: '?figure=zhuyuanzhang', progress: researchFixture('feixiang') });
+  try {
+    online.d.querySelector('.ct-chip').click();
+    online.requests[0].resolve({ reply: '朕废丞相以绝权臣。' });
+    await tick();
+    const p = JSON.parse(online.store.get('shimais-daming:progress:v1'));
+    assert(p.research.byId.feixiang.evidence.includes('chat:zhuyuanzhang'), '朱元璋在线成功回复未记录');
+    assert(online.d.querySelector('.research-echo')?.textContent.includes('废丞相'), '对话缺少 feixiang 回声提示');
+  } finally { online.close(); }
+
+  const off = await setup('chat', { offline: true, search: '?figure=zhuyuanzhang', progress: researchFixture('feixiang') });
+  try {
+    off.d.querySelector('.ct-chip').click();
+    await tick();
+    const p = JSON.parse(off.store.get('shimais-daming:progress:v1'));
+    assert(!p.research.byId.feixiang.evidence.includes('chat:zhuyuanzhang'), '离线剧本回退不得误记 chat:zhuyuanzhang');
+  } finally { off.close(); }
+});
+
+await test('研读线索扩展：shoufu 取证（时间线 e1566 与海瑞在线对话）', async () => {
+  const tl = await setup('timeline', { search: '?event=e1566', progress: researchFixture('shoufu') });
+  try {
+    tl.d.querySelector('#e1566 .tl-head')?.click();
+    await tick();
+    let p = JSON.parse(tl.store.get('shimais-daming:progress:v1'));
+    if (!p.research.byId.shoufu.evidence.includes('event:e1566')) {
+      tl.d.querySelector('#e1566 .tl-head')?.click();
+      await tick();
+      p = JSON.parse(tl.store.get('shimais-daming:progress:v1'));
+    }
+    assert(p.research.byId.shoufu.evidence.includes('event:e1566'), 'event:e1566 未记录');
+    assert(tl.d.querySelector('.research-echo')?.textContent.includes('首辅与司礼监'), '时间线缺少 shoufu 回声提示');
+  } finally { tl.close(); }
+
+  const online = await setup('chat', { search: '?figure=hairui', progress: researchFixture('shoufu') });
+  try {
+    online.d.querySelector('.ct-chip').click();
+    online.requests[0].resolve({ reply: '治安疏乃为天下百姓言。' });
+    await tick();
+    const p = JSON.parse(online.store.get('shimais-daming:progress:v1'));
+    assert(p.research.byId.shoufu.evidence.includes('chat:hairui'), '海瑞在线成功回复未记录');
+    assert(online.d.querySelector('.research-echo')?.textContent.includes('首辅与司礼监'), '对话缺少 shoufu 回声提示');
+  } finally { online.close(); }
+
+  const mismatch = await setup('chat', { search: '?figure=hairui', progress: researchFixture('feixiang') });
+  try {
+    mismatch.d.querySelector('.ct-chip').click();
+    mismatch.requests[0].resolve({ reply: '不属当前线索。' });
+    await tick();
+    const p = JSON.parse(mismatch.store.get('shimais-daming:progress:v1'));
+    assert(!p.research.byId.feixiang.evidence.includes('chat:hairui'), '非当前激活线索槽位人物不得误记');
+  } finally { mismatch.close(); }
 });
 
 window.testResults = results;

@@ -3781,7 +3781,7 @@
         }
       }
       if (!isCurrentRequest()) return;
-      if (counted && reply != null && sentId === "chongzhen") recordThreadEvidence("chat:chongzhen");
+      if (counted && reply != null) recordThreadEvidence("chat:" + sentId);
       if (reply != null) {
         s.messages.push({ role: "assistant", content: reply, note });
         markChatStarted();
