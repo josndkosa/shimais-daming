@@ -1224,6 +1224,129 @@ await test('研读线索扩展：shoufu 取证（时间线 e1566 与海瑞在线
   } finally { mismatch.close(); }
 });
 
+await test('我的一句判断：未满 3 槽不出现，集齐后可计数、保存、刷新、独立切换、修改与清空', async () => {
+  const twoSlots = await setup('profile', { progress: researchFixture('yitiaobian', ['event:e1581', 'card:i3']) });
+  try {
+    const before = twoSlots.store.get('shimais-daming:progress:v1');
+    assert(!twoSlots.d.querySelector('.research-note'), '2/3 槽未完成时不应展示判断区');
+    assert(twoSlots.store.get('shimais-daming:progress:v1') === before, '只读渲染不得写入 storage');
+  } finally { twoSlots.close(); }
+
+  const progress = {
+    research: {
+      activeId: 'yitiaobian',
+      byId: {
+        yitiaobian: { evidence: ['event:e1581', 'card:i3', 'story:q1581'], updatedAt: 1 },
+        tumubao: { evidence: ['event:e1449', 'decision:d1449', 'story:q1449'], updatedAt: 2 },
+      },
+    },
+  };
+  const t = await setup('profile', { progress });
+  try {
+    const noteSec = t.d.querySelector('.research-note');
+    assert(noteSec, '3/3 槽完成后应展示判断区');
+    assert(t.d.querySelector('.research-note-count').textContent === '0 / 200', '初始字数统计应为 0 / 200');
+    const input = t.d.querySelector('.research-note-input');
+    input.value = '   \n\t  ';
+    t.d.querySelector('.research-note-save').click();
+    await tick();
+    assert(t.d.querySelector('.research-note-status').textContent.includes('请先写下'), '空判断提交应提示错误');
+    assert(!JSON.parse(t.store.get('shimais-daming:progress:v1')).research.byId.yitiaobian.note, '空判断不应写入 note');
+
+    input.value = '赋役折银\n<b>便利</b>但也放大波动';
+    input.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+    await tick();
+    assert(t.d.querySelector('.research-note-count').textContent === Array.from(input.value).length + ' / 200', '实时字数统计未更新');
+    t.d.querySelector('.research-note-save').click();
+    await tick();
+    const quote = t.d.querySelector('.research-note-quote');
+    assert(quote && quote.textContent === '赋役折银 <b>便利</b>但也放大波动', '保存后应清洗换行且用 textContent 防 XSS');
+    assert(!quote.querySelector('b'), '不得以 innerHTML 解析用户输入');
+    assert(t.d.querySelector('.research-note-status').textContent.includes('已保存'), '缺少已保存提示');
+
+    // 刷新后持久化
+    const savedRaw = JSON.parse(t.store.get('shimais-daming:progress:v1'));
+    const reloaded = await setup('profile', { progress: savedRaw });
+    try {
+      assert(reloaded.d.querySelector('.research-note-quote')?.textContent === '赋役折银 <b>便利</b>但也放大波动', '刷新后判断未恢复');
+    } finally { reloaded.close(); }
+
+    // 切换到另一条已完成线索：各线索判断独立互不串线
+    Array.from(t.d.querySelectorAll('.research-thread-choice')).find(b => b.textContent.includes('土木堡')).click();
+    await tick();
+    assert(t.d.querySelector('.research-note-input') && !t.d.querySelector('.research-note-quote'), '新线索不应串用上一条判断');
+    t.d.querySelector('.research-note-input').value = '于谦撑住了京师防线。';
+    t.d.querySelector('.research-note-save').click();
+    await tick();
+    assert(t.d.querySelector('.research-note-quote')?.textContent === '于谦撑住了京师防线。', '第二条线索判断未保存');
+
+    // 切回第一条：原判断完好保留，修改→取消不改动，修改→保存更新，清空后移除 note 字段
+    Array.from(t.d.querySelectorAll('.research-thread-choice')).find(b => b.textContent.includes('一条鞭法')).click();
+    await tick();
+    assert(t.d.querySelector('.research-note-quote')?.textContent === '赋役折银 <b>便利</b>但也放大波动', '切回后原判断丢失');
+    t.d.querySelector('.research-note-edit').click();
+    await tick();
+    t.d.querySelector('.research-note-input').value = '临时改动';
+    t.d.querySelector('.research-note-cancel').click();
+    await tick();
+    assert(t.d.querySelector('.research-note-quote')?.textContent === '赋役折银 <b>便利</b>但也放大波动', '取消修改后不应改动原判断');
+
+    t.d.querySelector('.research-note-edit').click();
+    await tick();
+    t.d.querySelector('.research-note-input').value = '更新后的判断';
+    t.d.querySelector('.research-note-save').click();
+    await tick();
+    assert(t.d.querySelector('.research-note-quote')?.textContent === '更新后的判断', '修改保存未生效');
+
+    t.d.querySelector('.research-note-clear').click();
+    await tick();
+    const afterClear = JSON.parse(t.store.get('shimais-daming:progress:v1'));
+    assert(!('note' in afterClear.research.byId.yitiaobian), '清空后应移除 note 字段');
+    assert(afterClear.research.byId.tumubao.note === '于谦撑住了京师防线。', '清空一条不得影响另一条线索');
+    assert(t.d.querySelector('.research-note-input') && t.d.querySelector('.research-note-status').textContent.includes('已清空'), '清空后应回到输入态并提示');
+  } finally { t.close(); }
+});
+
+await test('我的一句判断：同步码往返还原 note，只读存储写入失败给出提示', async () => {
+  const src = await setup('profile', {
+    progress: {
+      research: {
+        activeId: 'yitiaobian',
+        byId: {
+          yitiaobian: { evidence: ['event:e1581', 'card:i3', 'story:q1581'], updatedAt: 1, note: '同步备份的一句判断' },
+        },
+      },
+    },
+  });
+  let code = '';
+  try {
+    src.d.querySelector('.pf-sync-export').click();
+    await tick();
+    code = src.d.querySelector('.pf-sync-output').value;
+  } finally { src.close(); }
+
+  const dst = await setup('profile');
+  try {
+    dst.d.querySelector('.pf-sync-input').value = code;
+    dst.d.querySelector('.pf-sync-import').click();
+    await tick();
+    assert(dst.d.querySelector('.research-note-quote')?.textContent === '同步备份的一句判断', '同步码导入后未还原判断');
+  } finally { dst.close(); }
+
+  const ro = await setup('profile', {
+    failProgressWrites: true,
+    progress: researchFixture('yitiaobian', ['event:e1581', 'card:i3', 'story:q1581']),
+  });
+  try {
+    ro.d.querySelector('.research-note-input').value = '无法保存的内容';
+    ro.d.querySelector('.research-note-save').click();
+    await tick();
+    assert(!ro.d.querySelector('.research-note-quote'), '写入失败不应假装保存成功');
+    assert(ro.d.querySelector('.research-note-status').textContent.includes('禁止写入'), '写入失败应提示错误');
+    assert(ro.d.querySelector('.research-note-input').value === '无法保存的内容', '写入失败不应丢失输入');
+  } finally { ro.close(); }
+});
+
 window.testResults = results;
 document.title = results.some(r=>!r.pass)?'FAIL 浏览器回归':'PASS 浏览器回归';
 </script>

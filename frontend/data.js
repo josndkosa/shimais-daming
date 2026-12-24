@@ -693,6 +693,17 @@ const SITE_DATA = {
     review: "回看证据链",
     echo: "已为「{title}」线索取证 →",
     recorded: "已记录",
+    noteTitle: "我的一句判断",
+    noteHint: "集齐三条证据后，用一两句话记下你自己的理解。仅保存在本机，可随研读同步码备份。",
+    notePlaceholder: "围绕上面的问题，写下你的判断（最多 200 字）",
+    noteSave: "保存判断",
+    noteEdit: "修改",
+    noteCancel: "取消",
+    noteClear: "清空",
+    noteSaved: "已保存你的判断。",
+    noteCleared: "已清空该线索的判断。",
+    noteEmpty: "请先写下一句判断再保存。",
+    noteStorageFail: "当前浏览器禁止写入本地存储（如隐私模式），未能保存判断。",
   },
 
   /* 研读画像：只读 localStorage 汇总，不上传任何数据。 */

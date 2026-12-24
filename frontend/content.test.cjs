@@ -589,6 +589,17 @@ test('research threads define five canonical IDs, exact questions, three slots a
     title: '研读线索', related: '相关足迹', start: '开始追索', continue: '继续研读线索',
     switch: '切换线索', complete: '已形成第一轮判断', review: '回看证据链',
     echo: '已为「{title}」线索取证 →', recorded: '已记录',
+    noteTitle: '我的一句判断',
+    noteHint: '集齐三条证据后，用一两句话记下你自己的理解。仅保存在本机，可随研读同步码备份。',
+    notePlaceholder: '围绕上面的问题，写下你的判断（最多 200 字）',
+    noteSave: '保存判断',
+    noteEdit: '修改',
+    noteCancel: '取消',
+    noteClear: '清空',
+    noteSaved: '已保存你的判断。',
+    noteCleared: '已清空该线索的判断。',
+    noteEmpty: '请先写下一句判断再保存。',
+    noteStorageFail: '当前浏览器禁止写入本地存储（如隐私模式），未能保存判断。',
   });
 });
 
@@ -610,8 +621,7 @@ test('research evidence keys resolve only to existing canonical objects', () => 
 
 test('research storage starts explicitly, filters evidence and survives corrupt state', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const code = source.slice(source.indexOf('  function loadProgress()'), source.indexOf('  function chatState()'))
-    + source.slice(source.indexOf('  /* ---------- 个人研读线索'), source.indexOf('  /* ---------- 结局图鉴'));
+  const code = source.slice(source.indexOf('  function loadProgress()'), source.indexOf('  function chatState()'));
   const saved = {};
   const ctx = vm.createContext({
     data,
@@ -652,8 +662,7 @@ test('research storage starts explicitly, filters evidence and survives corrupt 
 
 test('research record does not claim success when localStorage write fails', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const code = source.slice(source.indexOf('  function loadProgress()'), source.indexOf('  function chatState()'))
-    + source.slice(source.indexOf('  /* ---------- 个人研读线索'), source.indexOf('  /* ---------- 结局图鉴'));
+  const code = source.slice(source.indexOf('  function loadProgress()'), source.indexOf('  function chatState()'));
   let raw = JSON.stringify({ research: { activeId: 'yitiaobian', byId: { yitiaobian: { evidence: [], updatedAt: 1 } } } });
   const ctx = vm.createContext({
     data,
@@ -1718,7 +1727,8 @@ function loadSyncHelpers() {
   const end = source.indexOf('  /* ---------- 对话记忆存储');
   assert.ok(start >= 0 && end > start, 'sync code helper section missing in app.js');
   const section = source.slice(start, end);
-  const progressSlice = source.slice(source.indexOf('  function normalizeResearch('), source.indexOf('  function researchThread('));
+  const noteStart = source.indexOf('  const RESEARCH_NOTE_MAX =');
+  const progressSlice = source.slice(noteStart >= 0 ? noteStart : source.indexOf('  function normalizeResearch('), source.indexOf('  function researchThread('));
   const lastReadSlice = source.slice(source.indexOf('  function resolveLastRead('), source.indexOf('  function markLastRead('));
   const ctx = vm.createContext({
     data,
@@ -1987,4 +1997,54 @@ test('sync code roundtrips feixiang and shoufu research threads and filters unkn
       shoufu: { evidence: ['event:e1566', 'chat:hairui', 'story:q1548'], updatedAt: 200 },
     },
   });
+});
+
+test('research note sanitizes control chars, collapses whitespace, caps at 200 code points, ignores non-strings, and roundtrips via sync code', () => {
+  const { encodeSyncCode, decodeSyncCode } = loadSyncHelpers();
+  const longNote = '史'.repeat(210);
+  const research = {
+    activeId: 'yitiaobian',
+    byId: {
+      yitiaobian: {
+        evidence: ['event:e1581', 'card:i3', 'story:q1581'],
+        updatedAt: 100,
+        note: '第一句\r\n第二句\t\u0000\u001f\u007f\u009f\u2028第三句   第四句',
+      },
+      tumubao: {
+        evidence: ['event:e1449'],
+        updatedAt: 200,
+        note: longNote,
+      },
+      chongzhen: {
+        evidence: ['event:e1644'],
+        updatedAt: 300,
+        note: 12345,
+      },
+      feixiang: {
+        evidence: ['event:e1380'],
+        updatedAt: 400,
+        note: '   \n\t\u0000  ',
+      },
+      shoufu: {
+        evidence: ['event:e1566'],
+        updatedAt: 500,
+      },
+    },
+  };
+  const decoded = decodeSyncCode(encodeSyncCode({ research }, {}));
+  assert.equal(decoded.ok, true);
+  const out = JSON.parse(JSON.stringify(decoded.progress.research));
+  assert.equal(out.byId.yitiaobian.note, '第一句 第二句 第三句 第四句');
+  assert.equal(out.byId.tumubao.note, '史'.repeat(200));
+  assert.equal(Array.from(out.byId.tumubao.note).length, 200);
+  assert.equal('note' in out.byId.chongzhen, false, 'non-string note must be omitted');
+  assert.equal('note' in out.byId.feixiang, false, 'empty/control-only note must be omitted');
+  assert.equal('note' in out.byId.shoufu, false, 'legacy entry without note remains clean');
+
+  // Surrogate pair emoji counts as 1 Unicode code point
+  const emojiNote = '📜'.repeat(205);
+  const emojiDecoded = decodeSyncCode(encodeSyncCode({
+    research: { activeId: 'yitiaobian', byId: { yitiaobian: { evidence: ['event:e1581'], updatedAt: 1, note: emojiNote } } },
+  }, {}));
+  assert.equal(Array.from(emojiDecoded.progress.research.byId.yitiaobian.note).length, 200);
 });
