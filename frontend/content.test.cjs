@@ -680,7 +680,7 @@ test('research record does not claim success when localStorage write fails', () 
 
 test('territory addition leaves all existing site data and the 107 search entries unchanged', () => {
   const { territory, researchThreads, researchUI, ...existing } = data;
-  const { sync, wrongRetestBtn, wrongClearedNote, ...existingProfileUI } = existing.profileUI;
+  const { sync, wrongRetestBtn, wrongClearedNote, shareCard, ...existingProfileUI } = existing.profileUI;
   const { sourceRefLabel, sourceRefNotice, sourceRefBack, sourceRefPromptTpl, ...existingChatUI } = existing.chatUI;
   const {
     retestBtn, retestTitle, retestHint, retestSubmit, retestReady,
@@ -2047,4 +2047,123 @@ test('research note sanitizes control chars, collapses whitespace, caps at 200 c
     research: { activeId: 'yitiaobian', byId: { yitiaobian: { evidence: ['event:e1581'], updatedAt: 1, note: emojiNote } } },
   }, {}));
   assert.equal(Array.from(emojiDecoded.progress.research.byId.yitiaobian.note).length, 200);
+});
+
+function loadShareCardHelpers() {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const start = source.indexOf('  /* ---------- 研读笺');
+  const end = source.indexOf('  /* ---------- 研读画像');
+  assert.ok(start >= 0 && end > start, 'share card helper section missing in app.js');
+  const beijingSlice = source.slice(source.indexOf('  function beijingDay('), source.indexOf('  function selectDailyMaterial('));
+  const cleanSlice = source.slice(source.indexOf('  function cleanChatTopic('), source.indexOf('  function crc32Hex('));
+  const tierSlice = source.slice(source.indexOf('  function chatTier('), source.indexOf('  function writeProgress('));
+  const noteStart = source.indexOf('  const RESEARCH_NOTE_MAX =');
+  const researchSlice = source.slice(noteStart >= 0 ? noteStart : source.indexOf('  function normalizeResearch('), source.indexOf('  function startResearchThread('));
+  const section = source.slice(start, end);
+  const ctx = vm.createContext({
+    data,
+    Intl,
+    Date,
+    Math,
+    Number,
+    Set,
+    Array,
+    Object,
+    String,
+    JSON,
+  });
+  vm.runInContext(
+    cleanSlice + '\n' + tierSlice + '\n' + beijingSlice + '\n' + researchSlice + '\n' + section +
+    '\nthis.api = { buildShareCardModel, wrapCanvasLines };',
+    ctx
+  );
+  return ctx.api;
+}
+
+test('profileUI.shareCard carries all 19 copy keys in data.js', () => {
+  const s = data.profileUI && data.profileUI.shareCard;
+  assert.ok(s && typeof s === 'object', 'profileUI.shareCard missing');
+  for (const key of [
+    'title', 'note', 'generateBtn', 'downloadBtn', 'closeBtn', 'previewTitle',
+    'cardSubtitle', 'emptyThreadLabel', 'emptyThreadNote', 'noteHeading',
+    'statTimeline', 'statEndings', 'statQuiz', 'statQuizUnset',
+    'statFriends', 'statFriendsEmpty', 'statFriendsValue', 'cardFooter', 'exportFail',
+  ]) {
+    assert.ok(typeof s[key] === 'string' && s[key].trim().length > 0, 'missing profileUI.shareCard.' + key);
+  }
+});
+
+test('buildShareCardModel covers empty archive, active thread, 200-char note, and strictly strips chat history/lastTopics', () => {
+  const { buildShareCardModel } = loadShareCardHelpers();
+  const now = new Date('2026-11-25T16:30:00Z'); // Beijing 2026-11-26
+
+  const empty = buildShareCardModel({}, {}, now);
+  assert.equal(empty.date, '2026-11-26');
+  assert.equal(empty.filename, 'shimais-daming-card-2026-11-26.png');
+  assert.equal(empty.thread, null);
+  assert.equal(empty.mainQuestion, data.hero.question);
+  assert.equal(empty.timeline.done, 0);
+  assert.equal(empty.timeline.total, data.timeline.events.length);
+  assert.equal(empty.endings.done, 0);
+  assert.equal(empty.endings.total, 20);
+  assert.equal(empty.quiz.submitted, false);
+  assert.equal(empty.friends.count, 0);
+  assert.equal(empty.friends.text, data.profileUI.shareCard.statFriendsEmpty);
+
+  const threadNoNote = buildShareCardModel({
+    timeline: { read: ['e1380', 'e1380', 'fake_ev'] },
+    qinliEndings: { q1380: ['purge', 'purge', 'fake_end'] },
+    quiz: { score: 8 },
+    research: { activeId: 'feixiang', byId: { feixiang: { evidence: ['event:e1380'], updatedAt: 1 } } },
+  }, {
+    zhuyuanzhang: { totalRounds: 6, history: [{ role: 'user', content: 'SECRET_MSG' }], lastTopics: ['SECRET_TOPIC'] },
+    hairui: { totalRounds: 2, history: [{ role: 'user', content: 'ANOTHER_SECRET' }], lastTopics: ['TOPIC_TWO'] },
+  }, now);
+  assert.equal(threadNoNote.thread.title, '废丞相与中枢失衡');
+  assert.equal(threadNoNote.thread.note, '');
+  assert.deepEqual(Array.from(threadNoNote.thread.slots, s => s.filled), [true, false, false]);
+  assert.equal(threadNoNote.timeline.done, 1);
+  assert.equal(threadNoNote.endings.done, 1);
+  assert.equal(threadNoNote.quiz.submitted, true);
+  assert.equal(threadNoNote.quiz.score, 8);
+  assert.equal(threadNoNote.friends.count, 2);
+  assert.equal(threadNoNote.friends.text, '2 位 · 最深 朱元璋（相熟）');
+  const serialized = JSON.stringify(threadNoNote);
+  assert.ok(!serialized.includes('SECRET_MSG'), 'chat history must never enter share card model');
+  assert.ok(!serialized.includes('SECRET_TOPIC'), 'lastTopics must never enter share card model');
+  assert.ok(!serialized.includes('ANOTHER_SECRET'), 'other chat history must never enter share card model');
+  assert.ok(!serialized.includes('TOPIC_TWO'), 'other lastTopics must never enter share card model');
+
+  const withLongNote = buildShareCardModel({
+    research: {
+      activeId: 'yitiaobian',
+      byId: {
+        yitiaobian: {
+          evidence: ['event:e1581', 'card:i3', 'story:q1581'],
+          updatedAt: 2,
+          note: '赋役\n' + '银'.repeat(210),
+        },
+      },
+    },
+  }, {}, now);
+  assert.equal(withLongNote.thread.complete, true);
+  assert.equal(Array.from(withLongNote.thread.note).length, 200);
+  assert.ok(withLongNote.thread.note.startsWith('赋役 银'));
+});
+
+test('wrapCanvasLines handles empty strings, Chinese wrapping, punctuation, and maxLines ellipsis', () => {
+  const { wrapCanvasLines } = loadShareCardHelpers();
+  const fakeCtx = { measureText: s => ({ width: Array.from(s).length * 10 }) };
+  assert.deepEqual(Array.from(wrapCanvasLines(fakeCtx, '', 100, 3)), []);
+  assert.deepEqual(Array.from(wrapCanvasLines(fakeCtx, '   ', 100, 3)), []);
+  assert.deepEqual(Array.from(wrapCanvasLines(fakeCtx, '短句测试', 100, 3)), ['短句测试']);
+
+  const wrapped = Array.from(wrapCanvasLines(fakeCtx, '一二三四五六七八九十甲乙丙丁戊', 50, 4));
+  assert.equal(wrapped.length, 3);
+  wrapped.forEach(line => assert.ok(fakeCtx.measureText(line).width <= 50));
+
+  const truncated = Array.from(wrapCanvasLines(fakeCtx, '明朝制度如何演变？这是一个很长的句子用于测试截断与省略号显示。', 60, 2));
+  assert.equal(truncated.length, 2);
+  assert.ok(truncated[1].endsWith('…'));
+  assert.ok(fakeCtx.measureText(truncated[1]).width <= 60);
 });

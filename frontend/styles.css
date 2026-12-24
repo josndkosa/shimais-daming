@@ -5777,3 +5777,117 @@ button.research-thread-choice {
     transition: none;
   }
 }
+
+.pf-share {
+  margin-top: calc(var(--gap) * 1.6);
+  padding: calc(18px * var(--site-space, 1)) calc(20px * var(--site-space, 1));
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--site-fg) 2%, var(--site-bg));
+}
+
+.pf-share-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pf-share-status {
+  margin: 10px 0 0;
+  min-height: 1.4em;
+  font-size: calc(13px * var(--site-type, 1));
+  line-height: 1.6;
+  color: var(--gold);
+}
+
+.pf-share-status.is-error {
+  color: var(--vermilion-bright);
+}
+
+.pf-share-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(12, 10, 9, 0.84);
+}
+
+.pf-share-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  background: var(--site-surface);
+  overflow: auto;
+}
+
+.pf-share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pf-share-title {
+  margin: 0;
+  font-family: var(--site-font);
+  font-size: calc(18px * var(--site-type, 1));
+  color: var(--gold);
+}
+
+.pf-share-frame {
+  border: 1px solid var(--line);
+  background: var(--site-bg);
+  padding: 8px;
+}
+
+.pf-share-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.pf-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.pf-share-download {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 640px) {
+  .pf-share {
+    padding: calc(14px * var(--site-space, 1));
+  }
+  .pf-share-overlay {
+    padding: 12px;
+  }
+  .pf-share-dialog {
+    padding: 14px;
+  }
+  .pf-share-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-share-overlay,
+  .pf-share-dialog,
+  .pf-share-download,
+  .pf-share-close {
+    transition: none;
+  }
+}
