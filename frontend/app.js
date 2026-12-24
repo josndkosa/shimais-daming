@@ -60,11 +60,17 @@
 
   /* ---------- 进度存储：单一 key，读-改-写，多页共用 ---------- */
 
+  const STORAGE_WRITE_ERR = "当前浏览器禁止写入本地存储（如隐私模式或空间已满），未能保存进度。";
+
+  function isPlainObj(v) {
+    return Boolean(v && typeof v === "object" && !Array.isArray(v));
+  }
+
   function loadProgress() {
     try {
       const raw = localStorage.getItem(PROGRESS_KEY);
       const parsed = raw ? JSON.parse(raw) : null;
-      return parsed && typeof parsed === "object" ? parsed : {};
+      return isPlainObj(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -298,7 +304,7 @@
     try {
       const raw = localStorage.getItem(CHATMEM_KEY);
       const parsed = raw ? JSON.parse(raw) : null;
-      return parsed && typeof parsed === "object" ? parsed : {};
+      return isPlainObj(parsed) ? parsed : {};
     } catch {
       return {};
     }
@@ -333,8 +339,7 @@
   function updateProgress(mutate) {
     const p = loadProgress();
     mutate(p);
-    writeProgress(p);
-    return p;
+    return writeProgress(p);
   }
 
   /* ---------- 个人研读线索：统一校验与记录，沿用 progress 单 key ---------- */
@@ -489,11 +494,11 @@
 
   function qinliEndingsMap() {
     const p = loadProgress();
-    return p.qinliEndings && typeof p.qinliEndings === "object" ? p.qinliEndings : {};
+    return isPlainObj(p.qinliEndings) ? p.qinliEndings : {};
   }
   function recordEnding(storyId, eid) {
     updateProgress((p) => {
-      p.qinliEndings = p.qinliEndings && typeof p.qinliEndings === "object" ? p.qinliEndings : {};
+      p.qinliEndings = isPlainObj(p.qinliEndings) ? p.qinliEndings : {};
       const arr = Array.isArray(p.qinliEndings[storyId]) ? p.qinliEndings[storyId] : [];
       if (!arr.includes(eid)) arr.push(eid);
       p.qinliEndings[storyId] = arr;
@@ -516,13 +521,15 @@
 
   function readIds() {
     const p = loadProgress();
-    return p.timeline && Array.isArray(p.timeline.read) ? p.timeline.read : [];
+    const raw = isPlainObj(p.timeline) && Array.isArray(p.timeline.read) ? p.timeline.read : [];
+    const valid = new Set(data.timeline.events.map((ev) => ev.id));
+    return [...new Set(raw.filter((id) => typeof id === "string" && valid.has(id)))];
   }
 
   function markRead(id) {
     if (!resolveLastRead({ kind: "timeline", id })) return;
     updateProgress((p) => {
-      p.timeline = p.timeline || {};
+      p.timeline = isPlainObj(p.timeline) ? p.timeline : {};
       p.timeline.read = Array.isArray(p.timeline.read) ? p.timeline.read : [];
       if (!p.timeline.read.includes(id)) p.timeline.read.push(id);
     });
@@ -583,7 +590,7 @@
 
   function chatState() {
     const p = loadProgress();
-    const c = p.chat && typeof p.chat === "object" ? p.chat : {};
+    const c = isPlainObj(p.chat) ? p.chat : {};
     return { started: !!c.started };
   }
 
@@ -1456,7 +1463,7 @@
     }
 
     window.addEventListener("storage", (e) => {
-      if (e.key === PROGRESS_KEY) refreshProgress();
+      if (e.key === null || e.key === PROGRESS_KEY) refreshProgress();
     });
   }
 
@@ -1464,15 +1471,17 @@
 
   function decisionState() {
     const p = loadProgress();
-    const d = p.decisions && typeof p.decisions === "object" ? p.decisions : {};
-    const saved = d.picks && typeof d.picks === "object" ? d.picks : {};
+    const d = isPlainObj(p.decisions) ? p.decisions : {};
+    const saved = isPlainObj(d.picks) ? d.picks : {};
     const picks = {};
     data.decisions.forEach((sc) => {
       const pick = saved[sc.id];
       if (sc.choices.some((choice) => choice.key === pick)) picks[sc.id] = pick;
     });
+    const rawDone = Array.isArray(d.done) ? d.done : [];
+    const done = [...new Set(rawDone.filter((id) => typeof id === "string" && Object.prototype.hasOwnProperty.call(picks, id)))];
     return {
-      done: Array.isArray(d.done) ? d.done : [],
+      done,
       picks,
     };
   }
@@ -1569,13 +1578,17 @@
         btn.appendChild(el("span", "dc-key", c.key));
         btn.appendChild(el("span", "dc-choice-label", c.label));
         btn.addEventListener("click", () => {
-          updateProgress((p) => {
-            p.decisions = p.decisions || {};
+          const saved = updateProgress((p) => {
+            p.decisions = isPlainObj(p.decisions) ? p.decisions : {};
             p.decisions.done = Array.isArray(p.decisions.done) ? p.decisions.done : [];
             if (!p.decisions.done.includes(sc.id)) p.decisions.done.push(sc.id);
-            p.decisions.picks = p.decisions.picks || {};
+            p.decisions.picks = isPlainObj(p.decisions.picks) ? p.decisions.picks : {};
             p.decisions.picks[sc.id] = c.key;
           });
+          if (!saved) {
+            article.querySelector(".dc-lock-hint").textContent = STORAGE_WRITE_ERR;
+            return;
+          }
           recordThreadEvidence("decision:" + sc.id);
           applyState(sc, article);
           refreshStrip();
@@ -1619,7 +1632,7 @@
     refreshStrip();
 
     window.addEventListener("storage", (e) => {
-      if (e.key !== PROGRESS_KEY) return;
+      if (e.key !== null && e.key !== PROGRESS_KEY) return;
       scenarios.forEach((sc) => applyState(sc, nodes.get(sc.id)));
       refreshStrip();
     });
@@ -1739,7 +1752,7 @@
     app.appendChild(wrap);
     paintCards();
     window.addEventListener("storage", (e) => {
-      if (e.key !== PROGRESS_KEY) return;
+      if (e.key !== null && e.key !== PROGRESS_KEY) return;
       paintCards();
     });
   }
@@ -1782,16 +1795,16 @@
 
     function qinliState() {
       const p = loadProgress();
-      const q = p.qinli && typeof p.qinli === "object" ? p.qinli : {};
+      const q = isPlainObj(p.qinli) ? p.qinli : {};
       return {
         done: Array.isArray(q.done) ? q.done : [],
-        current: q.current && typeof q.current === "object" ? q.current : null,
+        current: isPlainObj(q.current) ? q.current : null,
       };
     }
 
     function saveCurrent(cur) {
       updateProgress((p) => {
-        p.qinli = p.qinli && typeof p.qinli === "object" ? p.qinli : {};
+        p.qinli = isPlainObj(p.qinli) ? p.qinli : {};
         p.qinli.done = Array.isArray(p.qinli.done) ? p.qinli.done : [];
         p.qinli.current = cur;
       });
@@ -1799,7 +1812,7 @@
 
     function finishStory(id) {
       updateProgress((p) => {
-        p.qinli = p.qinli && typeof p.qinli === "object" ? p.qinli : {};
+        p.qinli = isPlainObj(p.qinli) ? p.qinli : {};
         p.qinli.done = Array.isArray(p.qinli.done) ? p.qinli.done : [];
         if (!p.qinli.done.includes(id)) p.qinli.done.push(id);
         p.qinli.current = null;
@@ -2022,10 +2035,12 @@
       let awaitingJudge = false;
       if (st.current && st.current.storyId === s.id) {
         // 存档越界＝最后一场已选完待判结局：直接落结局，防刷新重复加分
-        awaitingJudge = (st.current.sceneIndex || 0) >= s.scenes.length;
+        const rawIdx = st.current.sceneIndex;
+        const validIdx = Number.isInteger(rawIdx) && rawIdx >= 0 ? rawIdx : 0;
+        awaitingJudge = validIdx >= s.scenes.length;
         run = {
           story: s,
-          index: Math.min(st.current.sceneIndex || 0, s.scenes.length - 1),
+          index: Math.min(validIdx, s.scenes.length - 1),
           prestige: clampStat(typeof st.current.prestige === "number" ? st.current.prestige : 50),
           morale: clampStat(typeof st.current.morale === "number" ? st.current.morale : 50),
           sixC: !!st.current.sixC,
@@ -2058,7 +2073,7 @@
     enter(story, false);
 
     window.addEventListener("storage", (e) => {
-      if (e.key !== PROGRESS_KEY) return;
+      if (e.key !== null && e.key !== PROGRESS_KEY) return;
       paintCards();
     });
   }  /* ---------- 卡片墙 ---------- */
@@ -2067,9 +2082,9 @@
     const ui = data.cardsLabels;
     app.appendChild(renderPageHead(currentModule.title, currentModule.tagline));
     const seen = loadProgress();
-    if (!(seen.cards && seen.cards.opened)) {
+    if (!(isPlainObj(seen.cards) && seen.cards.opened)) {
       updateProgress((p) => {
-        p.cards = Object.assign({}, p.cards, { opened: true });
+        p.cards = Object.assign({}, isPlainObj(p.cards) ? p.cards : {}, { opened: true });
       });
     }
 
@@ -2274,12 +2289,28 @@
 
   function quizState() {
     const p = loadProgress();
-    const q = p.quiz && typeof p.quiz === "object" ? p.quiz : {};
+    const q = isPlainObj(p.quiz) ? p.quiz : {};
+    const rawPicks = Array.isArray(q.picks) ? q.picks : [];
+    const picks = data.quiz.map((item, i) => {
+      const v = rawPicks[i];
+      return Number.isInteger(v) && v >= 0 && v < item.options.length ? v : undefined;
+    });
+    const submitted = Number.isInteger(q.score) && q.score >= 0 && q.score <= data.quiz.length;
+    let dims = null;
+    if (isPlainObj(q.dims)) {
+      dims = {};
+      ["timeline", "person", "institution"].forEach((d) => {
+        const v = q.dims[d];
+        if (isPlainObj(v) && Number.isInteger(v.hit) && v.hit >= 0 && Number.isInteger(v.total) && v.total >= 0 && v.hit <= v.total) {
+          dims[d] = { hit: v.hit, total: v.total };
+        }
+      });
+    }
     return {
-      picks: Array.isArray(q.picks) ? q.picks : [],
-      submitted: typeof q.score === "number",
-      score: q.score,
-      dims: q.dims && typeof q.dims === "object" ? q.dims : null,
+      picks,
+      submitted,
+      score: submitted ? q.score : undefined,
+      dims,
     };
   }
 
@@ -2480,6 +2511,7 @@
         retake.addEventListener("click", () => {
           updateProgress((p) => {
             p.quiz = { picks: [] };
+            delete p.quizWrong;
           });
           questions.forEach((q, i) => applyQuestion(q, nodes.get(q.id), undefined, false));
           refresh();
@@ -2540,11 +2572,15 @@
           btn.appendChild(badge);
           btn.addEventListener("click", () => {
             if (quizState().submitted) return;
-            updateProgress((p) => {
-              p.quiz = p.quiz || {};
+            const saved = updateProgress((p) => {
+              p.quiz = isPlainObj(p.quiz) ? p.quiz : {};
               p.quiz.picks = Array.isArray(p.quiz.picks) ? p.quiz.picks : [];
               p.quiz.picks[qi] = i;
             });
+            if (!saved) {
+              submitHint.textContent = STORAGE_WRITE_ERR;
+              return;
+            }
             applyQuestion(q, item, i, false);
             refresh();
           });
@@ -2582,13 +2618,17 @@
             score += 1;
           }
         });
-        updateProgress((p) => {
-          p.quiz = p.quiz || {};
+        const saved = updateProgress((p) => {
+          p.quiz = isPlainObj(p.quiz) ? p.quiz : {};
           p.quiz.picks = st.picks;
           p.quiz.score = score;
           p.quiz.dims = dims;
           p.quizWrong = questions.filter((q, i) => st.picks[i] !== q.answer).map((q) => q.id);
         });
+        if (!saved) {
+          submitHint.textContent = STORAGE_WRITE_ERR;
+          return;
+        }
         questions.forEach((q, i) => applyQuestion(q, nodes.get(q.id), st.picks[i], true));
         refresh();
         resultNode.scrollIntoView({
@@ -2976,7 +3016,7 @@
         const clearedSet = new Set(clearedIds);
         const validIds = new Set(data.quiz.map((q) => q.id));
         let nextWrong = [];
-        updateProgress((p) => {
+        const saved = updateProgress((p) => {
           const cur = Array.isArray(p.quizWrong) ? p.quizWrong : [];
           nextWrong = [...new Set(cur.filter((id) => typeof id === "string" && validIds.has(id) && !clearedSet.has(id)))];
           p.quizWrong = nextWrong;
@@ -2985,6 +3025,20 @@
         resultBox.replaceChildren();
         resultBox.hidden = false;
         resultBox.appendChild(el("h2", "section-title", ui.retestResultTitle));
+        if (!saved) {
+          resultBox.appendChild(el("p", "qz-retest-summary is-error", STORAGE_WRITE_ERR));
+          const actions = el("div", "qz-retest-actions");
+          const toProfile = el("a", "cta-button cta-gold", ui.retestBackProfile);
+          toProfile.href = "profile.html";
+          actions.appendChild(toProfile);
+          resultBox.appendChild(actions);
+          refresh();
+          resultBox.scrollIntoView({
+            behavior: reducedMotion.matches ? "auto" : "smooth",
+            block: "nearest",
+          });
+          return;
+        }
         resultBox.appendChild(
           el("p", "qz-retest-summary", ui.retestSummary
             .replace("{cleared}", String(clearedIds.length))
@@ -3015,8 +3069,9 @@
     }
 
     window.addEventListener("storage", (e) => {
-      if (e.key !== PROGRESS_KEY) return;
+      if (e.key !== null && e.key !== PROGRESS_KEY) return;
       if (formalRefresh) formalRefresh();
+      if (modeRoots.wrong && !modeRoots.wrong.hidden) renderWrongRetest(modeRoots.wrong);
     });
 
     const quizParams = new URLSearchParams(location.search);
@@ -3403,6 +3458,7 @@
 
     let editingNoteId = null;
     let noteFeedback = null;
+    let closeShareOverlay = null;
 
     function buildResearchNote(current, ui) {
       const box = el("div", "research-note");
@@ -3422,6 +3478,7 @@
       };
       if (noteFeedback && noteFeedback.threadId === threadId) {
         setStatus(noteFeedback.text, noteFeedback.isError);
+        noteFeedback = null;
       }
 
       if (!isEditing) {
@@ -3575,9 +3632,9 @@
       const box = el("div", "pf-content");
       const read = readIds();
       const p = loadProgress();
-      const done =
-        p.decisions && Array.isArray(p.decisions.done) ? p.decisions.done : [];
-      const quiz = p.quiz && typeof p.quiz.score === "number" ? p.quiz : null;
+      const done = decisionState().done;
+      const qSt = quizState();
+      const quiz = qSt.submitted ? { score: qSt.score, dims: qSt.dims, picks: qSt.picks } : null;
       const resumeSection = el("section", "pf-section");
       resumeSection.appendChild(el("h2", "section-title", ui.resumeTitle));
       const last = resolveLastRead(p.lastRead);
@@ -3734,13 +3791,18 @@
       }
 
       const mem = loadChatMem();
-      const friends = data.chatFigures.filter((f) => mem[f.id] && (Number(mem[f.id].totalRounds) || 0) > 0);
+      const safeRounds = (id) => {
+        const entry = mem[id];
+        const r = isPlainObj(entry) ? Number(entry.totalRounds) : 0;
+        return Number.isFinite(r) && r > 0 ? Math.floor(r) : 0;
+      };
+      const friends = data.chatFigures.filter((f) => safeRounds(f.id) > 0);
       if (friends.length) {
         const oldSec = el("section", "pf-section pf-old");
         oldSec.appendChild(el("h2", "section-title", ui.oldFriendsTitle));
         const oldList = el("div", "pf-old-list");
         friends.forEach((f) => {
-          const n = Number(mem[f.id].totalRounds) || 0;
+          const n = safeRounds(f.id);
           oldList.appendChild(
             el("p", "pf-old-row", ui.oldFriendsLine
               .replace("{人物名}", f.name)
@@ -3823,8 +3885,7 @@
           return;
         }
 
-        const existing = document.querySelector(".pf-share-overlay");
-        if (existing) existing.remove();
+        if (closeShareOverlay) closeShareOverlay();
 
         const overlay = el("div", "pf-share-overlay");
         overlay.setAttribute("role", "dialog");
@@ -3870,6 +3931,7 @@
             URL.revokeObjectURL(objectUrl);
             objectUrl = null;
           }
+          if (closeShareOverlay === closeOverlay) closeShareOverlay = null;
           if (shareOpenBtn.isConnected) shareOpenBtn.focus();
         };
         const onKey = (ev) => {
@@ -3884,6 +3946,7 @@
         closeBtn.addEventListener("click", closeOverlay);
         closeFooterBtn.addEventListener("click", closeOverlay);
         document.addEventListener("keydown", onKey);
+        closeShareOverlay = closeOverlay;
         document.body.appendChild(overlay);
         closeBtn.focus();
       });
@@ -3934,7 +3997,10 @@
         syncStatus.textContent = text || "";
         syncStatus.classList.toggle("is-error", !!isError);
       };
-      if (lastSyncStatus) setSyncStatus(lastSyncStatus.text, lastSyncStatus.isError);
+      if (lastSyncStatus) {
+        setSyncStatus(lastSyncStatus.text, lastSyncStatus.isError);
+        lastSyncStatus = null;
+      }
       syncSec.appendChild(syncStatus);
 
       exportBtn.addEventListener("click", () => {
@@ -4006,7 +4072,11 @@
     app.appendChild(wrap);
 
     window.addEventListener("storage", (e) => {
-      if (e.key !== PROGRESS_KEY && e.key !== CHATMEM_KEY) return;
+      if (e.key !== null && e.key !== PROGRESS_KEY && e.key !== CHATMEM_KEY) return;
+      if (closeShareOverlay) closeShareOverlay();
+      editingNoteId = null;
+      noteFeedback = null;
+      lastSyncStatus = null;
       wrap.replaceChildren(buildContent());
     });
   }
@@ -4022,7 +4092,7 @@
 
     const wrap = el("div", "container ct-wrap");
     const sessions = {};
-    const chatMem = loadChatMem();
+    let chatMem = loadChatMem();
     let current = figures[0].id;
     const wanted = new URLSearchParams(window.location.search).get("figure");
     if (wanted && figures.some((f) => f.id === wanted)) current = wanted;
@@ -4201,7 +4271,8 @@
     }
 
     function saveMem(id, s) {
-      const mem = chatMem[id] || { history: [], totalRounds: 0, lastTopics: [], lastVisit: 0 };
+      const latest = loadChatMem();
+      const mem = isPlainObj(latest[id]) ? latest[id] : { history: [], totalRounds: 0, lastTopics: [], lastVisit: 0 };
       const history = s.messages
         .filter((m) => m.role === "user" || m.role === "assistant")
         .map((m) => ({ role: m.role, content: m.content }))
@@ -4212,13 +4283,15 @@
         const topic = Array.from(cleanTopic(lastUser.content)).slice(0, CHATMEM_TOPIC_MAX).join("");
         if (topic) topics.push(topic);
       }
-      chatMem[id] = {
+      latest[id] = {
         history,
         totalRounds: (Number(mem.totalRounds) || 0) + 1,
         lastTopics: topics.slice(-3),
         lastVisit: Date.now(),
       };
-      saveChatMem(chatMem);
+      const ok = saveChatMem(latest);
+      if (ok) chatMem = latest;
+      return ok;
     }
 
     function refreshInput() {
@@ -4382,7 +4455,7 @@
         markChatStarted();
       }
       if (counted) {
-        saveMem(sentId, s);
+        if (!saveMem(sentId, s)) s.error = STORAGE_WRITE_ERR;
         if (current === sentId) {
           paintMem();
           paintChips();
@@ -4398,10 +4471,16 @@
     sendBtn.addEventListener("click", () => send(text.value));
     forgetBtn.addEventListener("click", () => {
       if (!window.confirm(ui.forgetConfirm)) return;
+      const latest = loadChatMem();
+      delete latest[current];
+      if (!saveChatMem(latest)) {
+        session().error = "当前浏览器禁止写入本地存储（如隐私模式或空间已满），未能忘记该人物记忆。";
+        refreshInput();
+        return;
+      }
+      chatMem = latest;
       userTouchedFigure = true;
       clearSourceRef();
-      delete chatMem[current];
-      saveChatMem(chatMem);
       const s = sessions[current];
       if (s) {
         s.controller?.abort();
@@ -4436,6 +4515,16 @@
       text.value = "";
       select(current, true);
       text.focus();
+    });
+
+    window.addEventListener("storage", (e) => {
+      if (e.key === null || e.key === CHATMEM_KEY) {
+        chatMem = loadChatMem();
+        paintMem();
+        paintChips();
+      } else if (e.key === PROGRESS_KEY) {
+        paintMem();
+      }
     });
 
     async function loadSourceRef() {

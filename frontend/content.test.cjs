@@ -94,7 +94,7 @@ test('lastRead accepts only known kind/id, never an arbitrary URL or score mutat
   assert.match(code, /function markLastRead\(/, 'lastRead writer missing');
   assert.match(code, /function resolveLastRead\(/, 'lastRead whitelist missing');
   const progress = { quiz: { score: 9 }, qinli: { current: { prestige: 75, morale: 40 } } };
-  const ctx = vm.createContext({ data, updateProgress: mutate => mutate(progress), recordThreadEvidence() {} });
+  const ctx = vm.createContext({ data, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)), updateProgress: mutate => mutate(progress), recordThreadEvidence() {} });
   vm.runInContext(code, ctx);
   ctx.markLastRead('card', 'i3');
   assert.deepEqual(JSON.parse(JSON.stringify(progress.lastRead)), { kind: 'card', id: 'i3' });
@@ -138,7 +138,8 @@ class Node {
 }
 function walk(node, className) { return [node, ...node.children.flatMap(n => walk(n, className))].filter(n => n.className.split(' ').includes(className)); }
 function textOf(node) { return node.textContent + node.children.map(textOf).join(''); }
-const CODEX_HELPERS = (() => { const s = fs.readFileSync(path.join(root, 'app.js'), 'utf8'); return s.slice(s.indexOf('  /* ---------- 结局图鉴：抵达即登记'), s.indexOf('  function readIds()')); })();
+const IS_PLAIN_OBJ = 'function isPlainObj(v) { return Boolean(v && typeof v === "object" && !Array.isArray(v)); }\n';
+const CODEX_HELPERS = (() => { const s = fs.readFileSync(path.join(root, 'app.js'), 'utf8'); return IS_PLAIN_OBJ + s.slice(s.indexOf('  /* ---------- 结局图鉴：抵达即登记'), s.indexOf('  function readIds()')); })();
 async function searchPage(sourceId, response) {
   const appCode = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const code = appCode.slice(appCode.indexOf('  function renderSearch()'), appCode.indexOf('  /* ---------- 占位模块页'));
@@ -311,7 +312,7 @@ test('profile recommends actual wrong-answer material and a deeper path for full
     const picks = Array.from(data.quiz, q => q.answer);
     if (!perfect) picks[9] = 0;
     const progress = { quiz: { score: perfect ? 10 : 9, picks }, qinli: { done: ['q1581', 'q1581', 'invalid'] } };
-    const ctx = vm.createContext({ data, app, currentModule: { title: '画像' }, loadProgress: () => progress, readIds: () => [], resolveLastRead: () => null, loadChatMem: () => ({}), chatTier, activeResearch: () => null, researchFootprintCount: () => 0,
+    const ctx = vm.createContext({ data, app, currentModule: { title: '画像' }, loadProgress: () => progress, readIds: () => [], decisionState: () => ({ done: [], picks: {} }), quizState: () => { const q = progress.quiz && typeof progress.quiz === 'object' ? progress.quiz : {}; return { picks: Array.isArray(q.picks) ? q.picks : [], submitted: typeof q.score === 'number', score: q.score, dims: q.dims || null }; }, resolveLastRead: () => null, loadChatMem: () => ({}), chatTier, activeResearch: () => null, researchFootprintCount: () => 0,
       el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'), requestAnimationFrame: f => f(), window: { addEventListener() {} },
     });
     vm.runInContext(CODEX_HELPERS + code + '\nrenderProfile();', ctx);
@@ -327,7 +328,7 @@ test('profile lists wrong-answer material from the latest submission and hides w
   const code = source.slice(source.indexOf('  function renderProfile()'), source.indexOf('  /* ---------- 人物对话'));
   const render = (progress) => {
     const app = new Node('main');
-    const ctx = vm.createContext({ data, app, currentModule: { title: '画像' }, loadProgress: () => progress, readIds: () => [], resolveLastRead: () => null, loadChatMem: () => ({}), chatTier, activeResearch: () => null, researchFootprintCount: () => 0,
+    const ctx = vm.createContext({ data, app, currentModule: { title: '画像' }, loadProgress: () => progress, readIds: () => [], decisionState: () => ({ done: [], picks: {} }), quizState: () => { const q = progress.quiz && typeof progress.quiz === 'object' ? progress.quiz : {}; return { picks: Array.isArray(q.picks) ? q.picks : [], submitted: typeof q.score === 'number', score: q.score, dims: q.dims || null }; }, resolveLastRead: () => null, loadChatMem: () => ({}), chatTier, activeResearch: () => null, researchFootprintCount: () => 0,
       el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'), requestAnimationFrame: f => f(), window: { addEventListener() {} },
     });
     vm.runInContext(CODEX_HELPERS + code + '\nrenderProfile();', ctx);
@@ -424,7 +425,7 @@ test('CBDB links render beside person details with safe new-window attributes', 
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   const app = new Node('main');
   const body = new Node('body');
-  const ctx = vm.createContext({ data, app, currentModule: { title: '人物' }, URLSearchParams, location: { search: '' }, reducedMotion: { matches: true },
+  const ctx = vm.createContext({ data, app, currentModule: { title: '人物' }, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)), URLSearchParams, location: { search: '' }, reducedMotion: { matches: true },
     loadProgress: () => ({}), updateProgress: f => f({}), markLastRead() {}, recordThreadEvidence() {}, requestAnimationFrame: f => f(),
     el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'), buildTopicPath: () => new Node('section'),
     document: { body, createElementNS: (ns, tag) => new Node(tag), addEventListener() {} }, window: { addEventListener() {} },
@@ -621,7 +622,7 @@ test('research evidence keys resolve only to existing canonical objects', () => 
 
 test('research storage starts explicitly, filters evidence and survives corrupt state', () => {
   const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const code = source.slice(source.indexOf('  function loadProgress()'), source.indexOf('  function chatState()'));
+  const code = source.slice(source.indexOf('  function isPlainObj('), source.indexOf('  function chatState()'));
   const saved = {};
   const ctx = vm.createContext({
     data,
@@ -891,7 +892,7 @@ test('BE list codex row lit/unknown/old-save and top total; profile collected li
   assert.equal(litEvt.pd, undefined, 'lit cell rides the card link to replay');
   const pcode = source.slice(source.indexOf('  function renderProfile()'), source.indexOf('  /* ---------- 人物对话'));
   const papp = new Node('main');
-  const pctx = vm.createContext({ data, app: papp, currentModule: { title: '画像' }, loadProgress: () => ({ qinliEndings: { q1581: [e0.id] }, qinli: { done: ['q1581'] } }), readIds: () => [], resolveLastRead: () => null, loadChatMem: () => ({}), chatTier, activeResearch: () => null, researchFootprintCount: () => 0,
+  const pctx = vm.createContext({ data, app: papp, currentModule: { title: '画像' }, loadProgress: () => ({ qinliEndings: { q1581: [e0.id] }, qinli: { done: ['q1581'] } }), readIds: () => [], decisionState: () => ({ done: [], picks: {} }), quizState: () => ({ picks: [], submitted: false, score: undefined, dims: null }), resolveLastRead: () => null, loadChatMem: () => ({}), chatTier, activeResearch: () => null, researchFootprintCount: () => 0,
     el: (t, c, x) => new Node(t, c, x), renderPageHead: () => new Node('header'), requestAnimationFrame: f => f(), window: { addEventListener() {} } });
   vm.runInContext(CODEX_HELPERS + pcode + '\nrenderProfile();', pctx);
   assert.equal(textOf(walk(papp, 'pf-endings-line')[0]), '已收集结局 1/20');
@@ -1146,8 +1147,8 @@ test('formal quiz allows re-picks before submit, locks after, and retakes', () =
   const code = source.slice(source.indexOf('  function renderQuiz()'), source.indexOf('  /* ---------- 研读画像'));
   const progress = {};
   const app = new Node('main');
-  const ctx = vm.createContext({ data, app, currentModule: { title: '小测' },
-    loadProgress: () => progress, updateProgress: f => f(progress), recordThreadEvidence() {},
+  const ctx = vm.createContext({ data, app, currentModule: { title: '小测' }, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    loadProgress: () => progress, updateProgress: f => { f(progress); return true; }, recordThreadEvidence() {},
     quizState: () => { const q = progress.quiz && typeof progress.quiz === 'object' ? progress.quiz : {}; return { picks: Array.isArray(q.picks) ? q.picks : [], submitted: typeof q.score === 'number' }; },
     el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'),
     buildTopicPath: () => new Node('section'), CHAT_API_BASE: null,
@@ -1215,8 +1216,8 @@ test('decisions allow changing picks; seal, hint and completion follow current p
   const code = source.slice(source.indexOf('  function renderDecisions()'), source.indexOf('  /* ---------- 亲历'));
   const progress = {};
   const render = (app) => {
-    const ctx = vm.createContext({ data, app, currentModule: { title: '决策模式' },
-      loadProgress: () => progress, updateProgress: f => f(progress), recordThreadEvidence() {},
+    const ctx = vm.createContext({ data, app, currentModule: { title: '决策模式' }, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+      loadProgress: () => progress, updateProgress: f => { f(progress); return true; }, recordThreadEvidence() {},
       decisionState: () => { const d = progress.decisions && typeof progress.decisions === 'object' ? progress.decisions : {}; return { done: Array.isArray(d.done) ? d.done : [], picks: d.picks && typeof d.picks === 'object' ? d.picks : {} }; },
       el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'),
       reducedMotion: { matches: true }, window: { addEventListener() {} },
@@ -1258,7 +1259,7 @@ test('BT-3 decision state filters saved picks by each scenario choice whitelist'
   const progress = { decisions: { done: [first.id], picks: {
     [first.id]: 'not-a-choice', unknownScene: first.choices[0].key,
   } } };
-  const ctx = vm.createContext({ data, loadProgress: () => progress });
+  const ctx = vm.createContext({ data, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)), loadProgress: () => progress });
   vm.runInContext(code, ctx);
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.decisionState().picks)), {});
   progress.decisions.picks[first.id] = first.choices[1].key;
@@ -1271,8 +1272,8 @@ test('BT-3 invalid saved decision picks render every scenario as unselected', ()
   const progress = { decisions: { done: [], picks: {} } };
   data.decisions.forEach(sc => { progress.decisions.picks[sc.id] = 'invalid-key'; });
   const app = new Node('main');
-  const ctx = vm.createContext({ data, app, currentModule: { title: '决策模式' },
-    loadProgress: () => progress, updateProgress: f => f(progress), recordThreadEvidence() {},
+  const ctx = vm.createContext({ data, app, currentModule: { title: '决策模式' }, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    loadProgress: () => progress, updateProgress: f => { f(progress); return true; }, recordThreadEvidence() {},
     el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'),
     reducedMotion: { matches: true }, window: { addEventListener() {} },
   });
@@ -1672,7 +1673,7 @@ test('index entry and full-width cards banner open the chapter in a new tab', ()
   assert.equal(walk(app, 'entry-block').length, 6, 'module entries unchanged');
   const cardsCode = source.slice(source.indexOf('  function renderCards()'), source.indexOf('  function quizState()'));
   const capp = new Node('main');
-  const cctx = vm.createContext({ data, app: capp, currentModule: { title: '人物' }, URLSearchParams, location: { search: '' }, reducedMotion: { matches: true },
+  const cctx = vm.createContext({ data, app: capp, currentModule: { title: '人物' }, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)), URLSearchParams, location: { search: '' }, reducedMotion: { matches: true },
     loadProgress: () => ({}), updateProgress() {}, markLastRead() {}, recordThreadEvidence() {}, requestAnimationFrame: f => f(),
     el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'), buildTopicPath: () => new Node('section'),
     document: { body: new Node('body'), createElementNS: (ns, tag) => new Node(tag), addEventListener() {} }, window: { addEventListener() {} },
@@ -2166,4 +2167,95 @@ test('wrapCanvasLines handles empty strings, Chinese wrapping, punctuation, and 
   assert.equal(truncated.length, 2);
   assert.ok(truncated[1].endsWith('…'));
   assert.ok(fakeCtx.measureText(truncated[1]).width <= 60);
+});
+
+test('batch 1: loadProgress/loadChatMem reject arrays and read helpers sanitize malformed values (P0-2, P2-5)', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const store = new Map();
+  const localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); },
+  };
+  const helpersCode = [
+    source.slice(source.indexOf('  function isPlainObj(') >= 0 ? source.indexOf('  function isPlainObj(') : source.indexOf('  function loadProgress()'), source.indexOf('  /* ---------- 研读同步码')),
+    source.slice(source.indexOf('  const CHATMEM_KEY ='), source.indexOf('  /* ---------- 个人研读线索')),
+    source.slice(source.indexOf('  function readIds()'), source.indexOf('  function resolveLastRead(')),
+    source.slice(source.indexOf('  function decisionState()'), source.indexOf('  function renderDecisions()')),
+    source.slice(source.indexOf('  function quizState()'), source.indexOf('  function renderQuiz()')),
+  ].join('\n');
+  const ctx = vm.createContext({
+    PROGRESS_KEY: 'shimais-daming:progress:v1',
+    data,
+    localStorage,
+    resolveLastRead: () => true,
+    markLastRead: () => {},
+    recordThreadEvidence: () => {},
+  });
+  vm.runInContext(helpersCode, ctx);
+
+  // Top-level array must return {} instead of array
+  store.set('shimais-daming:progress:v1', '[]');
+  store.set('shimais-daming:chatmem:v1', '[]');
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.loadProgress())), {});
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.loadChatMem())), {});
+
+  // Primitive subfield must not throw on markRead
+  store.set('shimais-daming:progress:v1', JSON.stringify({ timeline: 'bad' }));
+  assert.doesNotThrow(() => ctx.markRead(data.timeline.events[0].id));
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.readIds())), [data.timeline.events[0].id]);
+
+  // readIds deduplicates and filters invalid IDs
+  const ev0 = data.timeline.events[0].id;
+  store.set('shimais-daming:progress:v1', JSON.stringify({ timeline: { read: [ev0, ev0, 'bad-id', 123] } }));
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.readIds())), [ev0]);
+
+  // decisionState aligns done with valid picks
+  const sc0 = data.decisions[0];
+  store.set('shimais-daming:progress:v1', JSON.stringify({
+    decisions: { done: [sc0.id, sc0.id, 'no-pick-id', data.decisions[1].id], picks: { [sc0.id]: sc0.choices[0].key } },
+  }));
+  const dSt = ctx.decisionState();
+  assert.deepEqual(JSON.parse(JSON.stringify(dSt.done)), [sc0.id]);
+  assert.deepEqual(JSON.parse(JSON.stringify(dSt.picks)), { [sc0.id]: sc0.choices[0].key });
+
+  // quizState rejects out-of-range score, picks, and malformed dims
+  store.set('shimais-daming:progress:v1', JSON.stringify({
+    quiz: {
+      score: 15,
+      picks: [99, 0, 'x'],
+      dims: { timeline: { hit: 5, total: 2 }, person: { hit: 'a', total: 3 }, institution: { hit: 1, total: 2 } },
+    },
+  }));
+  const qSt = ctx.quizState();
+  assert.equal(qSt.submitted, false);
+  assert.equal(qSt.score, undefined);
+  assert.equal(qSt.picks[0], undefined);
+  assert.equal(qSt.picks[1], 0);
+  assert.equal(qSt.picks[2], undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(qSt.dims)), { institution: { hit: 1, total: 2 } });
+});
+
+test('batch 1: formal quiz retake clears quizWrong (P1-3)', () => {
+  const source = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const code = source.slice(source.indexOf('  function renderQuiz()'), source.indexOf('  /* ---------- 研读画像'));
+  const progress = {};
+  const app = new Node('main');
+  const ctx = vm.createContext({
+    data, app, currentModule: { title: '小测' }, isPlainObj: v => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    loadProgress: () => progress, updateProgress: f => { f(progress); return true; }, recordThreadEvidence() {},
+    quizState: () => { const q = progress.quiz && typeof progress.quiz === 'object' ? progress.quiz : {}; return { picks: Array.isArray(q.picks) ? q.picks : [], submitted: typeof q.score === 'number', score: q.score, dims: q.dims || null }; },
+    el: (tag, cls, text) => new Node(tag, cls, text), renderPageHead: () => new Node('header'),
+    buildTopicPath: () => new Node('section'), CHAT_API_BASE: null,
+    location: { search: '' }, URLSearchParams, reducedMotion: { matches: true },
+    requestAnimationFrame: f => f(), window: { addEventListener() {} },
+  });
+  vm.runInContext(code + '\nrenderQuiz();', ctx);
+  const formalRoot = walk(app, 'qz-formal-root')[0];
+  const items = walk(formalRoot, 'qz-item');
+  items.forEach((item, i) => walk(item, 'qz-choice')[i < 2 ? (data.quiz[i].answer + 1) % 4 : data.quiz[i].answer].click());
+  walk(formalRoot, 'qz-submit-btn')[0].click();
+  assert.equal(progress.quizWrong.length, 2);
+  walk(formalRoot, 'qz-retake')[0].click();
+  assert.equal(progress.quizWrong, undefined, 'retake must delete quizWrong');
 });
