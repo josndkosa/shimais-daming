@@ -1141,7 +1141,7 @@ await test('P0-2 边界：目标人物本轮已满 10 轮时携带合法 source 
       sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并折银', source: '《明史·食货志》' }],
     });
     await tick();
-    assert(!t.d.querySelector('.ct-source-ref').hidden, '引用条仍应展示');
+    assert(t.d.querySelector('.ct-source-ref').hidden, '已发送消息后晚到 materials.json 不得再插入引用条');
     assert(input.value === '', '满 10 轮时不得写入隐藏输入框草稿');
   } finally { t.close(); }
 });
@@ -1478,6 +1478,122 @@ await test('批1回归：profile.html 收到 e.key === null 的 storage 事件�
     await tick();
     assert(!t.d.querySelector('.pf-share-overlay'), 'storage(clear) 事件应关闭研读笺弹层');
     assert(t.d.querySelector('.pf-count').textContent.startsWith('0 /'), '画像页应刷新为空进度');
+  } finally { t.close(); }
+});
+
+await test('批2回归：decisions 场景带 id 锚点（P1-1）', async () => {
+  const t = await setup('decision');
+  try {
+    const ids = Array.from(t.d.querySelectorAll('.dc-scenario')).map(el => el.id);
+    assert(ids.includes('d1380') && ids.includes('d1449') && ids.includes('d1581'), '场景缺少匹配 id: ' + ids.join(','));
+  } finally { t.close(); }
+});
+
+await test('批2回归：cards 记录 viewed，仅列表访问不写空 viewed，画像相关足迹含卡片与对话（P1-2）', async () => {
+  const listOnly = await setup('cards');
+  try {
+    const p = JSON.parse(listOnly.store.get('shimais-daming:progress:v1') || '{}');
+    assert(p.cards && p.cards.opened === true, '列表访问应保留 cards.opened=true');
+    assert(p.cards.viewed === undefined, '未互动前不应写空的 cards.viewed');
+    listOnly.d.querySelector('.cw-card[data-card="i3"]').click();
+    await tick();
+    const pAfter = JSON.parse(listOnly.store.get('shimais-daming:progress:v1') || '{}');
+    assert(Array.isArray(pAfter.cards.viewed) && pAfter.cards.viewed.includes('i3'), '点击卡片应记录到 cards.viewed');
+  } finally { listOnly.close(); }
+
+  const prof = await setup('profile', {
+    progress: { timeline: { read: ['e1644'] }, qinli: { done: ['q1644'] }, cards: { opened: true, viewed: ['p6'] } },
+    chatMem: { zhuyuanzhang: { totalRounds: 3, history: [], lastTopics: [], lastVisit: 1 } },
+  });
+  try {
+    const cards = Array.from(prof.d.querySelectorAll('.research-card'));
+    const cz = cards.find(c => c.textContent.includes('崇祯'));
+    assert(cz && cz.textContent.includes('3/3'), '崇祯线索未计入 viewed 卡片 p6');
+    const fx = cards.find(c => c.textContent.includes('废丞相'));
+    assert(fx && fx.textContent.includes('1/3'), '废丞相线索未计入 chatMem 朱元璋');
+  } finally { prof.close(); }
+});
+
+await test('批2回归：profile .pf-review-list 与 search 详情页均触发 review 取证且未开始时保持只读（P1-4）', async () => {
+  const prof = await setup('profile', {
+    progress: {
+      ...researchFixture('yitiaobian'),
+      quiz: { picks: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], score: 9, dims: {} },
+      quizWrong: ['q10'],
+    },
+  });
+  try {
+    const revLink = prof.d.querySelector('.pf-review-list a');
+    assert(revLink, '缺少 .pf-review-list 回看链接');
+    revLink.addEventListener('click', e => e.preventDefault());
+    revLink.click();
+    await tick();
+    assert(researchEvidence(prof, 'yitiaobian').includes('review:zhangjuzheng/c4'), '.pf-review-list 点击未取证');
+  } finally { prof.close(); }
+
+  const sr = await setup('search', {
+    search: '?source=zhangjuzheng%2Fc4',
+    progress: researchFixture('yitiaobian'),
+  });
+  try {
+    const req = sr.requests.find(r => String(r.url).includes('materials.json'));
+    req.resolve({ sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并', source: '《明史》', kind: '现代转述', locator: '', edition: '', verification: '' }] });
+    await tick();
+    assert(researchEvidence(sr, 'yitiaobian').includes('review:zhangjuzheng/c4'), '打开史料详情未触发 review 取证');
+  } finally { sr.close(); }
+
+  const srReadOnly = await setup('search', { search: '?source=zhangjuzheng%2Fc4' });
+  try {
+    const req = srReadOnly.requests.find(r => String(r.url).includes('materials.json'));
+    req.resolve({ sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并', source: '《明史》', kind: '现代转述', locator: '', edition: '', verification: '' }] });
+    await tick();
+    assert(srReadOnly.store.size === 0, '未开启线索浏览 search 详情不得写 localStorage');
+  } finally { srReadOnly.close(); }
+});
+
+await test('批2回归：慢网 materials.json 晚到不得在用户输入后强切人物或覆写输入（P1-5）', async () => {
+  const t = await setup('chat', { search: '?figure=zhudi&source=zhangjuzheng%2Fc4' });
+  try {
+    const matReq = t.requests.find(r => String(r.url).includes('materials.json'));
+    const input = t.d.querySelector('.ct-text');
+    input.value = '我自己输入的问题';
+    input.dispatchEvent(new t.w.Event('input', { bubbles: true }));
+    await tick();
+    matReq.resolve({ sources: [{ id: 'zhangjuzheng/c4', figure: 'zhangjuzheng', title: '一条鞭法', text: '赋役合并', source: '《明史》' }] });
+    await tick();
+    assert(t.d.querySelectorAll('.ct-picker button')[1].classList.contains('is-current'), '用户输入后不得强切人物');
+    assert(input.value === '我自己输入的问题', '用户输入后不得覆写草稿');
+    assert(t.d.querySelector('.ct-source-ref').hidden, '用户输入后不得晚到插入引用条');
+  } finally { t.close(); }
+});
+
+await test('批2回归：卡片鼠标点击内链不触发 focusin+click 双发吞掉首次回声（P2-2）', async () => {
+  const t = await setup('cards', { progress: researchFixture('yitiaobian') });
+  try {
+    const card = t.d.querySelector('.cw-card[data-card="i3"]');
+    const link = card.querySelector('a');
+    assert(link, 'i3 卡片缺少内部链接');
+    link.addEventListener('click', e => e.preventDefault());
+    link.dispatchEvent(new t.w.FocusEvent('focusin', { bubbles: true }));
+    link.dispatchEvent(new t.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    await tick();
+    const echo = t.d.querySelector('.research-echo');
+    assert(echo && echo.textContent.includes('查看线索'), '鼠标点击内链不应吞掉首次取证回声的「查看线索」链接');
+  } finally { t.close(); }
+});
+
+await test('批2回归：时间线筛选疆域后展开其他时段事件会清除旧高亮（P2-6）', async () => {
+  const t = await setup('timeline');
+  try {
+    const firstBtn = t.d.querySelector('.tm-state');
+    firstBtn.click();
+    await tick();
+    assert(t.d.querySelector('.tl-event.tl-dimmed'), '点击疆域筛选后应出现 tl-dimmed');
+    const ev1644 = t.d.querySelector('.tl-event[data-id="e1644"] .tl-row');
+    ev1644.click();
+    await tick();
+    assert(!t.d.querySelector('.tl-event.tl-dimmed'), '展开跨时段事件后应清除旧的 tl-dimmed');
+    assert(!t.d.querySelector('.tl-event.tl-linked'), '展开跨时段事件后应清除旧的 tl-linked');
   } finally { t.close(); }
 });
 

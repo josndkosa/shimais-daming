@@ -184,8 +184,14 @@
       if (Object.keys(endings).length) out.qinliEndings = endings;
     }
 
-    if (raw.cards && typeof raw.cards === "object" && !Array.isArray(raw.cards) && raw.cards.opened === true) {
-      out.cards = { opened: true };
+    if (isPlainObj(raw.cards)) {
+      const validCards = new Set(data.cards.map((c) => c.id));
+      const viewed = Array.isArray(raw.cards.viewed)
+        ? [...new Set(raw.cards.viewed.filter((id) => typeof id === "string" && validCards.has(id)))]
+        : [];
+      if (raw.cards.opened === true || viewed.length > 0) {
+        out.cards = viewed.length > 0 ? { opened: true, viewed } : { opened: true };
+      }
     }
 
     if (raw.quiz && typeof raw.quiz === "object" && !Array.isArray(raw.quiz)) {
@@ -412,15 +418,23 @@
 
   function researchFootprintCount(thread) {
     const p = loadProgress();
-    const read = p.timeline && Array.isArray(p.timeline.read) ? p.timeline.read : [];
-    const decisions = p.decisions && Array.isArray(p.decisions.done) ? p.decisions.done : [];
-    const stories = p.qinli && Array.isArray(p.qinli.done) ? p.qinli.done : [];
-    const cards = p.cards && Array.isArray(p.cards.opened) ? p.cards.opened : [];
+    const read = isPlainObj(p.timeline) && Array.isArray(p.timeline.read) ? p.timeline.read : [];
+    const decisions = isPlainObj(p.decisions) && Array.isArray(p.decisions.done) ? p.decisions.done : [];
+    const stories = isPlainObj(p.qinli) && Array.isArray(p.qinli.done) ? p.qinli.done : [];
+    const validCards = new Set(data.cards.map((c) => c.id));
+    const cards = isPlainObj(p.cards) && Array.isArray(p.cards.viewed)
+      ? p.cards.viewed.filter((id) => typeof id === "string" && validCards.has(id))
+      : [];
+    const mem = loadChatMem();
+    const chats = data.chatFigures
+      .filter((f) => isPlainObj(mem[f.id]) && Number.isFinite(Number(mem[f.id].totalRounds)) && Number(mem[f.id].totalRounds) > 0)
+      .map((f) => "chat:" + f.id);
     const known = new Set([
       ...read.map((id) => "event:" + id),
       ...decisions.map((id) => "decision:" + id),
       ...stories.map((id) => "story:" + id),
       ...cards.map((id) => "card:" + id),
+      ...chats,
     ]);
     return thread.slots.filter((slot) => slot.keys.some((key) => known.has(key))).length;
   }
@@ -1232,6 +1246,10 @@
     link.followEvent = (y) => {
       const state = ui.states.find((s) => s.range[0] <= y && y <= s.range[1]);
       if (!state) return;
+      if (link.highlightId) {
+        link.highlightId = null;
+        if (link.onManual) link.onManual(null);
+      }
       selectState(state);
       setLinkNote("已随事件年份切换至 " + state.label);
     };
@@ -1542,6 +1560,7 @@
 
     scenarios.forEach((sc) => {
       const article = el("article", "dc-scenario");
+      article.id = sc.id;
       article.dataset.id = sc.id;
 
       const head = el("div", "dc-head");
@@ -1630,6 +1649,12 @@
 
     app.appendChild(wrap);
     refreshStrip();
+
+    const hashId = typeof location !== "undefined" && typeof location.hash === "string" ? location.hash.replace(/^#/, "") : "";
+    const hashTarget = hashId && nodes.get(hashId);
+    if (hashTarget) {
+      requestAnimationFrame(() => hashTarget.scrollIntoView({ block: "start", behavior: "auto" }));
+    }
 
     window.addEventListener("storage", (e) => {
       if (e.key !== null && e.key !== PROGRESS_KEY) return;
@@ -2088,6 +2113,19 @@
       });
     }
 
+    const validCardIds = new Set(data.cards.map((c) => c.id));
+    function recordViewedCard(id) {
+      if (typeof id !== "string" || !validCardIds.has(id)) return;
+      updateProgress((p) => {
+        const cur = isPlainObj(p.cards) ? p.cards : {};
+        const viewed = Array.isArray(cur.viewed)
+          ? [...new Set(cur.viewed.filter((v) => typeof v === "string" && validCardIds.has(v)))]
+          : [];
+        if (!viewed.includes(id)) viewed.push(id);
+        p.cards = Object.assign({}, cur, { opened: true, viewed });
+      });
+    }
+
     const wrap = el("div", "container cw-wrap");
     const banner = el("section", "cw-chapter-banner");
     const bannerMain = el("a", "cw-banner-main");
@@ -2139,10 +2177,13 @@
         card.dataset.card = c.id;
         card.style.setProperty("--d", (i % 3) * 70 + "ms");
         card.addEventListener("click", () => {
+          recordViewedCard(c.id);
           markLastRead("card", c.id);
           recordThreadEvidence("card:" + c.id);
         });
-        card.addEventListener("focusin", () => {
+        card.addEventListener("focusin", (e) => {
+          if (!e.target || typeof e.target.matches !== "function" || !e.target.matches(":focus-visible")) return;
+          recordViewedCard(c.id);
           markLastRead("card", c.id);
           recordThreadEvidence("card:" + c.id);
         });
@@ -2275,6 +2316,7 @@
     const hit = data.cards.some((c) => c.id === wanted) && reveal.find((n) => n.dataset.card === wanted);
     if (hit) {
       hit.classList.add("is-in", "is-deep-hit");
+      recordViewedCard(wanted);
       markLastRead("card", wanted);
       recordThreadEvidence("card:" + wanted);
       hit.tabIndex = -1;
@@ -3775,8 +3817,8 @@
           link.href = q.reviewHref;
           link.target = "_blank";
           link.rel = "noopener";
-          if (link.getAttribute("href") === "search.html?source=zhangjuzheng%2Fc4") {
-            link.addEventListener("click", () => recordThreadEvidence("review:zhangjuzheng/c4"));
+          if (q.sourceId) {
+            link.addEventListener("click", () => recordThreadEvidence("review:" + q.sourceId));
           }
           row.appendChild(link);
           wrongList.appendChild(row);
@@ -3834,6 +3876,9 @@
               item.appendChild(el("p", "pf-rec-p", "答错了：" + q.stem));
               const link = el("a", "topic-next", "回看依据 · " + data.dimLabels[q.dim]);
               link.href = q.reviewHref;
+              if (q.sourceId) {
+                link.addEventListener("click", () => recordThreadEvidence("review:" + q.sourceId));
+              }
               item.appendChild(link);
               list.appendChild(item);
             });
@@ -4351,6 +4396,7 @@
     }
 
     async function send(message) {
+      userTouchedFigure = true;
       const msg = (message || "").trim();
       const s = session();
       if (s.pending || rounds() >= ui.roundsMax) return;
@@ -4498,6 +4544,9 @@
       paintFlow();
       refreshInput();
     });
+    text.addEventListener("input", () => {
+      if (text.value.trim()) userTouchedFigure = true;
+    });
     text.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -4541,7 +4590,7 @@
             typeof s.source === "string" &&
             figures.some((f) => f.id === s.figure)
         );
-        if (!material || userTouchedFigure) return;
+        if (!material || userTouchedFigure || text.value.trim() || session().pending || rounds() > 0) return;
         if (current !== material.figure) select(material.figure, true);
 
         const main = el("div", "ct-source-ref-main");
@@ -4894,6 +4943,7 @@
         detail.appendChild(external);
       }
       appendChatLink(detail, material.figure, material.id);
+      if (material.id) recordThreadEvidence("review:" + material.id);
       if (material.id === "zhangjuzheng/c4") detail.appendChild(buildTopicPath("search.html?source=zhangjuzheng%2Fc4"));
     }
 
