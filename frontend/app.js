@@ -339,6 +339,16 @@
 
   /* ---------- 个人研读线索：统一校验与记录，沿用 progress 单 key ---------- */
 
+  const RESEARCH_NOTE_MAX = 200;
+
+  function cleanResearchNote(value) {
+    if (typeof value !== "string") return "";
+    // 先将换行、制表与行分隔符规范为空格，再移除其余控制字符并折叠空白
+    const spaced = value.replace(/[\r\n\t\u2028\u2029]+/g, " ");
+    const cleaned = cleanChatTopic(spaced).replace(/\s+/g, " ").trim();
+    return Array.from(cleaned).slice(0, RESEARCH_NOTE_MAX).join("").trim();
+  }
+
   function normalizeResearch(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const activeId = data.researchThreads.some((thread) => thread.id === value.activeId) ? value.activeId : null;
@@ -351,7 +361,10 @@
         const evidence = Array.isArray(entry.evidence)
           ? [...new Set(entry.evidence.filter((key) => typeof key === "string" && valid.has(key)))]
           : [];
-        byId[thread.id] = { evidence, updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0 };
+        const normalized = { evidence, updatedAt: Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0 };
+        const note = cleanResearchNote(entry.note);
+        if (note) normalized.note = note;
+        byId[thread.id] = normalized;
       });
     }
     return activeId && byId[activeId] ? { activeId, byId } : null;
@@ -359,6 +372,21 @@
 
   function researchThread(id) {
     return data.researchThreads.find((thread) => thread.id === id) || null;
+  }
+
+  function saveResearchNote(id, rawNote) {
+    const thread = researchThread(id);
+    if (!thread) return { ok: false, reason: "invalid" };
+    const p = loadProgress();
+    const state = normalizeResearch(p.research);
+    if (!state || !state.byId[id]) return { ok: false, reason: "missing" };
+    const note = cleanResearchNote(rawNote);
+    if (note) state.byId[id].note = note;
+    else delete state.byId[id].note;
+    state.byId[id].updatedAt = Date.now();
+    p.research = state;
+    if (!writeProgress(p)) return { ok: false, reason: "storage" };
+    return { ok: true, note };
   }
 
   function evidenceSlot(thread, key) {
@@ -3009,6 +3037,107 @@
     app.appendChild(renderPageHead(currentModule.title, currentModule.tagline));
     const wrap = el("div", "container pf-wrap");
 
+    let editingNoteId = null;
+    let noteFeedback = null;
+
+    function buildResearchNote(current, ui) {
+      const box = el("div", "research-note");
+      box.appendChild(el("h4", "research-note-title", ui.noteTitle));
+      box.appendChild(el("p", "research-note-hint", ui.noteHint));
+
+      const threadId = current.thread.id;
+      const savedNote = typeof current.entry.note === "string" ? current.entry.note : "";
+      const isEditing = !savedNote || editingNoteId === threadId;
+
+      const status = el("p", "research-note-status");
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      const setStatus = (text, isError) => {
+        status.textContent = text || "";
+        status.classList.toggle("is-error", !!isError);
+      };
+      if (noteFeedback && noteFeedback.threadId === threadId) {
+        setStatus(noteFeedback.text, noteFeedback.isError);
+      }
+
+      if (!isEditing) {
+        const quote = el("blockquote", "research-note-quote", savedNote);
+        const actions = el("div", "research-note-actions");
+        const editBtn = el("button", "research-note-btn research-note-edit", ui.noteEdit);
+        editBtn.type = "button";
+        editBtn.addEventListener("click", () => {
+          editingNoteId = threadId;
+          noteFeedback = null;
+          wrap.replaceChildren(buildContent());
+        });
+        const clearBtn = el("button", "research-note-btn research-note-clear", ui.noteClear);
+        clearBtn.type = "button";
+        clearBtn.addEventListener("click", () => {
+          const res = saveResearchNote(threadId, "");
+          if (!res.ok) {
+            setStatus(ui.noteStorageFail, true);
+            return;
+          }
+          editingNoteId = null;
+          noteFeedback = { threadId, text: ui.noteCleared, isError: false };
+          wrap.replaceChildren(buildContent());
+        });
+        actions.append(editBtn, clearBtn);
+        box.append(quote, actions, status);
+        return box;
+      }
+
+      const input = el("textarea", "research-note-input");
+      input.rows = 3;
+      input.maxLength = RESEARCH_NOTE_MAX;
+      input.placeholder = ui.notePlaceholder;
+      input.setAttribute("aria-label", ui.noteTitle);
+      input.value = savedNote;
+
+      const bar = el("div", "research-note-bar");
+      const count = el("span", "research-note-count");
+      const updateCount = () => {
+        count.textContent = Array.from(input.value).length + " / " + RESEARCH_NOTE_MAX;
+      };
+      updateCount();
+      input.addEventListener("input", updateCount);
+
+      const actions = el("div", "research-note-actions");
+      const saveBtn = el("button", "research-note-btn research-note-btn-primary research-note-save", ui.noteSave);
+      saveBtn.type = "button";
+      saveBtn.addEventListener("click", () => {
+        const cleaned = cleanResearchNote(input.value);
+        if (!cleaned) {
+          setStatus(ui.noteEmpty, true);
+          return;
+        }
+        const res = saveResearchNote(threadId, cleaned);
+        if (!res.ok) {
+          setStatus(ui.noteStorageFail, true);
+          return;
+        }
+        editingNoteId = null;
+        noteFeedback = { threadId, text: ui.noteSaved, isError: false };
+        wrap.replaceChildren(buildContent());
+      });
+      actions.appendChild(saveBtn);
+
+      if (savedNote) {
+        const cancelBtn = el("button", "research-note-btn research-note-cancel", ui.noteCancel);
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => {
+          editingNoteId = null;
+          noteFeedback = null;
+          wrap.replaceChildren(buildContent());
+        });
+        actions.appendChild(cancelBtn);
+      }
+
+      bar.append(count, actions);
+      box.append(input, bar, status);
+      return box;
+    }
+
     function renderResearchSection() {
       const ui = data.researchUI;
       const section = el("section", "pf-section research-section");
@@ -3053,6 +3182,7 @@
         const review = el("a", "pf-link", ui.review);
         review.href = "#research-" + current.thread.id;
         section.appendChild(review);
+        section.appendChild(buildResearchNote(current, ui));
       } else {
         const nextIndex = current.filled.findIndex((filled) => !filled);
         const next = current.thread.slots[nextIndex];
@@ -3067,6 +3197,8 @@
         const button = el("button", "pf-link research-thread-choice", thread.title);
         button.type = "button";
         button.addEventListener("click", () => {
+          editingNoteId = null;
+          noteFeedback = null;
           if (startResearchThread(thread.id)) wrap.replaceChildren(buildContent());
         });
         switcher.appendChild(button);
