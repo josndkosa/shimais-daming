@@ -1488,7 +1488,7 @@ body[data-page="index"] {
   margin-top: calc(var(--gap) * 1.6);
 }
 
-.qz-submit-btn:disabled {
+.cta-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -2516,13 +2516,16 @@ body[data-page="index"] {
   .slide,
   .car-arrow,
   .car-dot,
+  .car-dot::after,
+  .cta-button,
   .entry-block,
   .tl-row,
   .tl-title,
   .tl-node,
   .tl-chev,
   .tl-bar-fill,
-  .nav-link {
+  .nav-link,
+  .side-scroll-thumb {
     transition: none;
   }
   .tl-detail {
@@ -2532,7 +2535,7 @@ body[data-page="index"] {
   .dc-bar-fill {
     transition: none;
   }
-  .dc-result .dc-block,
+  .dc-result:not([hidden]) .dc-block,
   .is-done .dc-seal {
     animation: none;
   }
@@ -3262,9 +3265,14 @@ body[data-page="index"] {
   transition: color var(--dur) ease, border-color var(--dur) ease;
 }
 
-.ct-chip:hover {
+.ct-chip:hover:not(:disabled) {
   color: var(--site-fg);
   border-color: var(--line-strong);
+}
+
+.ct-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ct-flow {
@@ -3630,6 +3638,11 @@ textarea.ct-text {
 
 /* ---------- 亲历独立播放页与整卡链接（AU） ---------- */
 
+body[data-page="qinli-play"] {
+  --nav-h: 0px;
+  padding-top: 0;
+}
+
 .qp-bar {
   display: flex;
   align-items: center;
@@ -3965,7 +3978,8 @@ a.ql-card {
 @media (prefers-reduced-motion: reduce) {
   .ql-choice,
   .ql-bar-fill,
-  .ql-play-btn {
+  .ql-play-btn,
+  .ql-entry-link {
     transition: none;
   }
 }
@@ -4421,6 +4435,9 @@ a.ql-card {
   .tm-link-note.is-flash,
   .tl-event.tl-linked {
     animation: none;
+  }
+  .tl-event {
+    transition: none;
   }
 }
 
@@ -5367,7 +5384,9 @@ body[data-page="chapter"] .head-title {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ct-source-ref-link {
+  .ct-source-ref-link,
+  .ch-sources-summary::before,
+  .cw-chapter-banner {
     transition: none;
   }
 }

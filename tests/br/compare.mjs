@@ -596,6 +596,63 @@ await test("gatewayClientIp：伪造 XFF 不夺身份，取最右非内网跳", 
   assert.equal(mk(null, "0.0.0.0"), "unknown");
 });
 
+await test("P1-9 跨源实际 GET/POST（含 429）暴露 Retry-After", async () => {
+  const { api, chat, send } = makeApi();
+  const origin = "http://localhost:5500";
+  const optResp = await api.handle(new Request("http://test/api/chat", { method: "OPTIONS", headers: { origin } }), { ip: "127.0.0.1" });
+  assert.equal(optResp.headers.get("access-control-allow-origin"), origin);
+  assert.equal(optResp.headers.get("access-control-expose-headers"), "Retry-After");
+
+  const health = await send("/api/health", { method: "GET", headers: { origin } });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("access-control-allow-origin"), origin);
+  assert.equal(health.headers.get("access-control-expose-headers"), "Retry-After");
+
+  const okChat = await chat({}, { headers: { origin }, ip: "203.0.113.50" });
+  assert.equal(okChat.status, 200);
+  assert.equal(okChat.headers.get("access-control-allow-origin"), origin);
+  assert.equal(okChat.headers.get("access-control-expose-headers"), "Retry-After");
+
+  let limited;
+  for (let i = 0; i < 31; i++) {
+    limited = await chat({}, { headers: { origin }, ip: "203.0.113.51" });
+  }
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("access-control-allow-origin"), origin);
+  assert.equal(limited.headers.get("access-control-expose-headers"), "Retry-After");
+  assert.ok(Number(limited.headers.get("retry-after")) > 0);
+});
+
+await test("api.js 非 200 上游响应前取消未消费流，严格 UTF-8 解码", async () => {
+  let cancelled = false;
+  const upstreamCancel = async () => new Response(new ReadableStream({
+    start() {},
+    cancel() { cancelled = true; },
+  }), { status: 500 });
+  const apiCancel = createApi({
+    fetch: upstreamCancel,
+    getKey: () => "offline-test-only",
+    now: () => 100,
+    clientIp: () => "127.0.0.1",
+  });
+  const r500 = await apiCancel.handle(new Request("http://test/api/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ figure: "hairui", message: "海瑞上疏", history: [] }),
+  }), { ip: "127.0.0.1" });
+  await assertError(r500, 502, "upstream_error");
+  assert.equal(cancelled, true, "non-200 upstream response body must be cancelled");
+
+  const { state, send, chat } = makeApi();
+  const badReq = await send("/api/chat", { raw: new Uint8Array([0x7b, 0xff, 0x7d]) });
+  await assertError(badReq, 422, "validation_error");
+  assert.equal(state.calls.length, 0);
+
+  state.responses.push(new Response(new Uint8Array([0x7b, 0xff, 0x7d]), { status: 200 }));
+  const badResp = await chat();
+  await assertError(badResp, 502, "upstream_error");
+});
+
 console.log(`\n== BR compare ${passed}/${passed + failed} ==`);
 if (failed) {
   console.log("failures: " + failures.join(", "));
